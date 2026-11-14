@@ -1,0 +1,1 @@
+git remote add origin https://github.com/rjxerp/water-and-lease-web.git  
