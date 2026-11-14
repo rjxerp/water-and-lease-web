@@ -1,0 +1,69 @@
+# 合并版 Git 忽略规则（由两子系统原 .gitignore 合并，目录名对应调整）
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行时产物
+logs/
+water/logs/
+lease/backend/logs/
+
+# 数据库（业务数据由各子系统备份功能管理，不入库）
+*.db
+*.db-wal
+*.db-shm
+*.db.backup*
+lease/backup/
+lease/auto_backup/*.db*
+
+# 导出文件（运行时生成）
+water/exports/
+
+# 真实业务数据：租赁合同原件、上传的合同附件（涉及租户隐私，严禁入库）
+lease/Data/
+
+# 运行态记录（自动备份的调度时间戳等）
+lease/auto_backup/*.txt
+
+# 含密钥的本地配置（严禁入库）
+water/config.json
+lease/config.json
+# 会话密钥独立文件（2026-10-01 起由 core/web_data.py 生成并维护，严禁入库）
+water/.secret_key
+# lease 侧 JWT 密钥独立文件（2026-10-01 起由 backend/auth.py 生成并维护，严禁入库）
+lease/.lease_secret
+
+# 通知推送凭证（飞书/微信，backend/notify.py 读取；严禁入库）
+lease/.notify.env
+
+# 备份/临时文件
+*.bak
+*.tmp
+*.new
+*.pre-*
+
+# 一次性补丁脚本与暂存目录（工具产物，不属于项目代码）
+_patch*.py
+_stage/
+_stage3/
+Thumbs.db
+.DS_Store
+
+# 交付自检工具 `_verify_delivery.py`（36 项断言，README 有引用）是长期资产，必须入库。
+# 上面的规则不命中它；此处显式放行，防止日后新增宽规则（如 `_*.py`）时被误伤。
+!_verify_delivery.py
+
+# lease 回归测试的临时工作目录（lease/backend/_*_test/）
+#   test_*.py 里 TEST_DIR = os.path.join(BASE, "_*_test")，正常结束会自删，
+#   中途中断或断言失败会残留；其中的 *.pdf 不在上面 *.db 的忽略范围内。
+lease/backend/_*_test/
+
+# 解释器路径缓存（由 start.bat 按本机环境自动生成，因机器而异）
+.python_exe.txt
+
+# WorkBuddy 工作区数据（非项目代码）
+.workbuddy/

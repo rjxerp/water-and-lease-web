@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% block title %}费用管理 - 水电费管理系统{% endblock %}
+{% block page_title %}费用管理{% endblock %}
+{% block content %}
+<div class="toolbar">
+  <input type="month" id="f-month" class="input" style="width:160px">
+  <select id="f-status" class="input" style="width:140px"><option value="">全部状态</option><option>未缴</option><option>部分缴纳</option><option>已缴</option></select>
+  <select id="f-tenant" class="input" style="width:180px"><option value="">全部租户</option></select>
+  <input type="text" id="kw" class="input" placeholder="租户名称" style="width:160px">
+  <button class="btn btn-primary" onclick="load()">搜索</button>
+  <button class="btn" onclick="resetFilter()">重置</button>
+  <span class="spacer"></span>
+  <button class="btn" id="btn-receipt" onclick="makeReceipt()">🧾 制作收款表</button>
+  <button class="btn" onclick="exportXlsx()">⬇ 导出费用表</button>
+  <button class="btn btn-danger" onclick="batchDelete()">🗑 批量删除</button>
+  <button class="btn btn-accent" id="btn-calc" onclick="calculate()">🧮 计算当月费用</button>
+</div>
+<div class="panel">
+  <div class="calc-hint" id="calc-hint" style="display:none"></div>
+  <div class="table-foot" style="padding-top:0;padding-bottom:10px;justify-content:flex-start">
+    <span id="count">共 0 条</span><span id="stats" class="ml"></span>
+  </div>
+  <table class="table sortable" id="tb">
+    <thead><tr>
+      <th style="width:32px"><input type="checkbox" id="chk-all" onclick="toggleAll(this)"></th>
+      <th>月份</th><th>收费日期</th><th>租户名称</th><th>类型</th><th>用水量</th><th>水费</th><th>用电量</th><th>电费</th>
+      <th>总费用</th><th>已收</th><th>应收</th><th>状态</th><th>结算日期</th><th style="width:130px">操作</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <div id="pager"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let ROWS = [];  // 缓存最近一次查询返回的明细原始数据，供删除校验逐行取值
+let curPage = 1, pageSize = 20, totalPages = 0;
+// 校验某行是否已结算：结算日期有值（非 null / undefined / 空串 / 纯空白）即视为已结算
+function isSettled(row) {
+  const v = row && row.settle_date;
+  return v !== null && v !== undefined && String(v).trim() !== '';
+}
+async function loadTenants() {
+  const r = await api('/api/tenants?all=1');
+  $('#f-tenant').innerHTML = '<option value="">全部租户</option>' + r.data.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');
+}
+async function load(page) {
+  curPage = page || 1;
+  const month = $('#f-month').value, status = $('#f-status').value, tid = $('#f-tenant').value, kw = $('#kw').value;
+  const r = await api(`/api/charges?month=${month}&status=${encodeURIComponent(status)}&tenant_id=${tid}&keyword=${encodeURIComponent(kw)}&page=${curPage}&size=${pageSize}`);
+  const rows = r.data || [];
+  ROWS = rows;  // 缓存原始数据，供删除前置校验逐行取值
+  totalPages = r.pages || 0;
+  if (curPage > totalPages && totalPages > 0) { curPage = totalPages; return load(curPage); }
+  const st = r.stats || {};
+  const total = st.total_charge || 0;
+  const paid = st.paid || 0;
+  $('#tb tbody').innerHTML = rows.map(x => `<tr>
+    <td><input type="checkbox" class="row-chk" value="${x.id}"></td>
+    <td>${x.month}</td><td title="${x.payment_count>1?`共 ${x.payment_count} 笔收款，显示最近一笔`:''}">${esc(x.charge_date||'-')}</td><td>${esc(x.tenant_name)}</td><td>${esc(x.tenant_type||'')}</td>
+    <td>${x.water_usage}</td><td>${x.water_charge}</td><td>${x.electricity_usage}</td><td>${x.electricity_charge}</td>
+    <td><b>${x.total_charge}</b></td><td>${x.paid_amount}</td><td>${(Number(x.total_charge)-Number(x.paid_amount||0)).toFixed(2)}</td>
+    <td><span class="badge ${x.status==='已缴'?'badge-green':x.status==='部分缴纳'?'badge-orange':'badge-red'}">${x.status}</span></td>
+    <td>${esc(x.settle_date||'-')}</td>
+    <td class="ops">
+      <button class="btn btn-sm" onclick="goPay(${x.id})">收费</button>
+      <button class="btn btn-sm btn-danger" onclick="del(${x.id})">删除</button>
+    </td></tr>`).join('');
+  $('#count').textContent = `共 ${r.total || 0} 条`;
+  $('#stats').textContent = `｜应收合计: ¥${total.toFixed(2)} ｜已收: ¥${paid.toFixed(2)} ｜未收: ¥${(total-paid).toFixed(2)}`;
+  makePager({ target:'#pager', page: curPage, pages: totalPages, total: r.total || 0, size: pageSize, onGo: load, onSize: setSize });
+}
+function setSize(s) { pageSize = s; load(1); }
+function resetFilter(){ $('#f-month').value=''; $('#f-status').value=''; $('#f-tenant').value=''; $('#kw').value=''; load(); }
+async function calculate() {
+  let month = $('#f-month').value;
+  if (!month) {
+    month = new Date().toISOString().slice(0,7);
+    $('#f-month').value = month;
+  }
+  if (!confirm(`将按 ${month} 月抄表数据计算所有租户水电费（已有记录将更新），继续？`)) return;
+  const btn = $('#btn-calc'); btn.disabled = true; btn.textContent = '计算中…';
+  try {
+    const r = await api('/api/charges/calculate', { method:'POST', body: JSON.stringify({month}) });
+    if (!r.ok) return toast(r.msg||'计算失败','error');
+    const lines = [`${month} 月费用计算完成`, `新增: ${r.added} 户`, `更新: ${r.updated} 户`, `失败: ${r.failed} 户`];
+    $('#calc-hint').style.display = 'block';
+    $('#calc-hint').innerHTML = lines.join('　');
+    if (r.adjusted && r.adjusted.length) {
+      $('#calc-hint').innerHTML += '<br>⚠ 以下记录总费用个位数由4调整为5：<br>' +
+        r.adjusted.map(a => `&nbsp;&nbsp;${esc(a.tenant_name)}：${a.original}元 → ${a.new}元`).join('<br>');
+    }
+    toast('计算完成'); load();
+  } finally { btn.disabled = false; btn.textContent = '🧮 计算当月费用'; }
+}
+function toggleAll(chk) { document.querySelectorAll('.row-chk').forEach(c => c.checked = chk.checked); }
+async function batchDelete() {
+  const ids = [...document.querySelectorAll('.row-chk:checked')].map(c => c.value);
+  if (!ids.length) return toast('请先选择记录','warn');
+  // 逐行校验：已结算的记录剔除，不发起删除请求
+  const settled = ids.filter(id => {
+    const row = ROWS.find(r => String(r.id) === String(id));
+    return row && isSettled(row);
+  });
+  const deletable = ids.filter(id => !settled.includes(id));
+  if (settled.length) {
+    // 提示文案与单行删除保持一致
+    alert('该记录已结算，不能删除！');
+  }
+  if (!deletable.length) return;  // 选中的全部已结算，无待删除记录
+  if (!confirm(`确定删除选中的 ${deletable.length} 条费用？已有收费记录的将跳过`)) return;
+  const r = await api('/api/charges/batch-delete', { method:'POST', body: JSON.stringify({ids: deletable}) });
+  let msg = `已删除 ${r.deleted} 条`;
+  if (r.blocked && r.blocked.length) msg += '；跳过：' + r.blocked[0];
+  toast(msg); load();
+}
+async function del(id) {
+  const row = ROWS.find(r => String(r.id) === String(id));
+  if (row && isSettled(row)) {
+    // 已结算：阻断删除，不弹确认框、不发起任何接口请求
+    alert('该记录已结算，不能删除！');
+    return;
+  }
+  if (!confirm('确定删除该费用？')) return;
+  const r = await api(`/api/charges/${id}`, { method: 'DELETE' });
+  if (!r.ok) return toast(r.msg||'删除失败','error');
+  toast('已删除'); load();
+}
+function goPay(id) {
+  window.location = `/payments?charge_id=${id}`;
+}
+function exportXlsx() {
+  window.location = `/api/charges/export?month=${$('#f-month').value}`;
+}
+// 收款表按钮：按参考样式生成 Excel → 保存到「导出文件」目录 → 自动用 Excel 打开
+async function makeReceipt() {
+  let month = $('#f-month').value;
+  if (!month) {
+    month = new Date().toISOString().slice(0, 7);
+    $('#f-month').value = month;
+  }
+  if (!confirm(`将按《水电费用收款表》样式生成 ${month} 月收款表，保存到「导出文件」后自动打开，继续？`)) return;
+  const btn = $('#btn-receipt');
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '生成中…';
+  try {
+    const r = await api('/api/charges/receipt', { method: 'POST', body: JSON.stringify({ month }) });
+    if (!r.ok) return toast(r.msg || '生成失败', 'error');
+    toast(r.msg || '收款表已生成');
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+loadTenants(); // 初次进入不自动加载明细，用户查询/筛选后才请求数据
+</script>
+{% endblock %}

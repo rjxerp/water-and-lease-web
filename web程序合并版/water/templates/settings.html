@@ -1,0 +1,319 @@
+{% extends "base.html" %}
+{% block title %}系统设置 - 水电费管理系统{% endblock %}
+{% block page_title %}系统设置{% endblock %}
+{% block content %}
+<div class="settings-grid-scroll">
+<div class="settings-grid">
+  <div class="panel">
+    <div class="panel-title">抄表设置</div>
+    <div class="form-grid">
+      <div class="field"><label>抄表默认日</label><input id="s-day" class="input" type="number" min="1" max="31"></div>
+      <div class="field"><label>最大用量差</label><input id="s-maxdiff" class="input" type="number" min="0" step="1"></div>
+      <div class="field"><label>自动备份间隔(天)</label><input id="s-backupdays" class="input" type="number" min="0"></div>
+      <div class="field"><label>日期格式</label><select id="s-datefmt" class="input"><option>%Y-%m-%d</option><option>%Y/%m/%d</option><option>%Y.%m.%d</option></select></div>
+    </div>
+    <div class="field" style="margin-top:12px"><button class="btn btn-primary" onclick="saveSettings()">保存设置</button></div>
+  </div>
+
+  <!-- 选择数据库：三模块同一行内水平排列（顺序：抄表设置 → 选择数据库 → 数据备份与恢复） -->
+  <div class="panel">
+    <div class="panel-title">选择数据库</div>
+    <div class="field">
+      <label for="s-dbfile">当前数据源</label>
+      <div class="btn-row" style="margin:6px 0 12px">
+        <button class="btn" id="s-dbbrowse-btn" onclick="openDbBrowser()">浏览文件…</button>
+        <button class="btn btn-primary" id="s-dbswitch-btn" onclick="switchDb()">切换数据库</button>
+      </div>
+      <span class="hint" id="s-dbhint">-</span>
+    </div>
+    <div class="field" id="s-dbpath-field" style="display:none">
+      <label for="s-dbpath">已选文件（完整路径）</label>
+      <input id="s-dbpath" class="input" type="text" readonly placeholder="点击「浏览文件…」选择">
+      <span class="hint" id="s-dbpath-hint"></span>
+    </div>
+    <div class="sub-title">data/ 目录下的数据库 <span class="hint">（切换后立即生效，无需重启）</span></div>
+    <div class="table-wrap">
+    <table class="table table-sm" id="db-tb">
+      <thead><tr><th>数据库文件</th><th>大小</th><th>修改时间</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">数据备份与恢复</div>
+    <div class="field"><span class="hint">上次备份：<span id="s-lastbackup">-</span></span></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="doBackup()">立即备份</button>
+      <button class="btn btn-danger" onclick="doReset()">数据初始化</button>
+    </div>
+    <div class="sub-title">备份文件列表</div>
+    <div class="table-wrap">
+    <table class="table table-sm" id="backup-tb">
+      <thead><tr><th>文件名</th><th>大小</th><th>时间</th><th>操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- 数据库文件浏览器：后端列举目录并给出完整绝对路径（解释器无 tkinter，无法弹原生窗口） -->
+<div class="modal-mask" id="db-browser" style="display:none">
+  <div class="modal modal-lg">
+    <div class="modal-title">浏览数据库文件</div>
+    <div class="modal-body" style="padding-top:14px">
+      <div class="field">
+        <label for="db-browser-path">当前路径</label>
+        <div class="btn-row" style="margin:6px 0 10px;flex-wrap:nowrap">
+          <button class="btn btn-sm" id="db-browser-up" onclick="fsGo(null)">⬆ 上级</button>
+          <input id="db-browser-path" class="input" type="text" placeholder="输入目录完整路径后回车，例如 D:\我的数据库"
+                 onkeydown="if(event.key==='Enter'){fsGo(this.value)}">
+          <button class="btn btn-sm" onclick="fsGo($('#db-browser-path').value)">前往</button>
+        </div>
+      </div>
+      <div class="btn-row" id="db-browser-places" style="margin:0 0 10px"></div>
+      <div class="hint" id="db-browser-hint" style="margin-bottom:8px">-</div>
+      <div style="max-height:300px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-sm)">
+        <table class="table table-sm" id="db-browser-tb">
+          <thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th>状态</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeDbBrowser()">取消</button>
+      <button class="btn btn-primary" id="db-browser-ok" disabled
+              onclick="useDbPick()">使用所选文件</button>
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-title">操作日志 <span class="hint">（最近 300 条）</span>
+    <span class="spacer"></span>
+    <button class="btn btn-danger btn-sm" id="clear-log-btn" onclick="clearLogs()">清空日志</button>
+  </div>
+  <div style="max-height:360px;overflow:auto">
+  <table class="table table-sm" id="log-tb">
+    <thead><tr><th>时间</th><th>用户</th><th>操作</th><th>描述</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadSettings() {
+  const r = await api('/api/settings');
+  const s = r.settings;
+  $('#s-day').value = s.default_reading_day;
+  $('#s-maxdiff').value = s.max_usage_difference;
+  $('#s-backupdays').value = s.auto_backup_days;
+  $('#s-datefmt').value = s.date_format;
+  $('#s-lastbackup').textContent = s.last_backup_time || '暂无';
+}
+async function saveSettings() {
+  const d = { default_reading_day: $('#s-day').value, max_usage_difference: $('#s-maxdiff').value,
+    auto_backup_days: $('#s-backupdays').value, date_format: $('#s-datefmt').value };
+  const r = await api('/api/settings', { method:'POST', body: JSON.stringify(d) });
+  if (!r.ok) return toast(r.msg||'保存失败','error');
+  toast('设置已保存');
+}
+async function doBackup() {
+  const r = await api('/api/backup', { method:'POST' });
+  if (!r.ok) return toast(r.msg||'备份失败','error');
+  toast(r.msg); loadBackups(); loadSettings();
+}
+async function loadBackups() {
+  const r = await api('/api/backups');
+  $('#backup-tb tbody').innerHTML = r.data.length ? r.data.map(b => `<tr>
+    <td>${esc(b.name)}</td><td>${(b.size/1024).toFixed(1)} KB</td><td>${b.mtime}</td>
+    <td class="ops"><button class="btn btn-sm" onclick="doDeleteBackup('${esc(b.name)}')">删除</button><button class="btn btn-sm" onclick="doRestore('${esc(b.name)}')">恢复</button></td>
+  </tr>`).join('') : '<tr><td colspan="4" class="empty">暂无备份</td></tr>';
+}
+async function doRestore(name) {
+  if (!confirm(`确定从备份「${name}」恢复？当前数据会先自动备份。`)) return;
+  const r = await api('/api/restore', { method:'POST', body: JSON.stringify({name}) });
+  if (!r.ok) return toast(r.msg||'恢复失败','error');
+  toast('恢复成功'); loadBackups();
+}
+async function doDeleteBackup(name) {
+  if (!confirm(`确定删除备份文件「${name}」？删除后无法恢复。`)) return;
+  const r = await api('/api/backup/delete', { method:'POST', body: JSON.stringify({name}) });
+  if (!r.ok) return toast(r.msg||'删除失败','error');
+  toast('备份已删除'); loadBackups();
+}
+async function doReset() {
+  if (!confirm('⚠ 将清空全部抄表、费用、收费、结算数据（自动备份后执行），确定继续？')) return;
+  if (!confirm('再次确认：此操作不可撤销！')) return;
+  const r = await api('/api/reset-data', { method:'POST' });
+  if (!r.ok) return toast(r.msg||'操作失败','error');
+  toast(r.msg); loadBackups();
+}
+async function loadLogs() {
+  const r = await api('/api/logs');
+  const rows = r.data || [];
+  $('#log-tb tbody').innerHTML = rows.map(l => `<tr>
+    <td>${l.create_time}</td><td>${esc(l.username)}</td><td>${esc(l.operation_type)}</td><td>${esc(l.operation_desc)}</td>
+  </tr>`).join('') || '<tr><td colspan="4" class="empty">暂无日志</td></tr>';
+  // 日志为空时置灰「清空日志」按钮（不可点击）
+  const btn = $('#clear-log-btn');
+  if (btn) btn.disabled = !rows.length;
+}
+async function clearLogs() {
+  if (!confirm('⚠ 确定清空全部操作日志？此操作不可逆，清空后无法恢复。')) return;
+  const r = await api('/api/logs/clear', { method:'POST' });
+  if (!r.ok) return toast(r.msg || '清空日志失败', 'error');
+  toast('操作日志已清空');
+  loadLogs();
+}
+// ============ 选择数据库（2026-10-15）============
+let DB_LIST = [];
+let DB_PICK = '';      // 文件对话框选中的完整绝对路径；为空表示"从下方列表切换"
+function setDbPick(path, hint) {
+  DB_PICK = path || '';
+  const f = $('#s-dbpath-field');
+  if (f) f.style.display = DB_PICK ? '' : 'none';
+  $('#s-dbpath').value = DB_PICK;
+  $('#s-dbpath-hint').textContent = hint || '';
+}
+async function loadDatabases() {
+  const r = await api('/api/databases');
+  if (!r.ok) {
+    $('#db-tb tbody').innerHTML = `<tr><td colspan="5" class="empty">${esc(r.msg || '读取数据库列表失败')}</td></tr>`;
+    return;
+  }
+  DB_LIST = r.data || [];
+  // 显示完整路径而不只是文件名：数据源可能在 data/ 之外，必须让用户看得见
+  $('#s-dbhint').textContent = `当前使用：${r.current_name || r.current}　完整路径：${r.current_path || r.current}`;
+
+  $('#db-tb tbody').innerHTML = DB_LIST.length ? DB_LIST.map(d => {
+    const status = d.is_current
+      ? '<span class="badge badge-green">当前使用中</span>'
+      : (d.usable ? '<span class="hint">可切换</span>'
+                  : `<span class="badge badge-red" title="${esc(d.reason)}">不可用</span>`);
+    const op = d.is_current ? '<span class="hint">-</span>'
+      : (d.usable ? `<button class="btn btn-sm" onclick="selectDb('${esc(d.name)}')">选择</button>`
+                  : `<button class="btn btn-sm" disabled title="${esc(d.reason)}">不可用</button>`);
+    return `<tr>
+      <td title="${esc(d.path || d.name)}">${esc(d.name)}</td><td>${(d.size/1024/1024).toFixed(2)} MB</td><td>${d.mtime}</td>
+      <td>${status}${d.usable || d.is_current ? '' : `<div class="hint">${esc(d.reason)}</div>`}</td>
+      <td class="ops">${op}</td></tr>`;
+  }).join('') : '<tr><td colspan="5" class="empty">data/ 目录下暂无数据库文件</td></tr>';
+}
+// 列表内选择：填入已选路径框，随后点「切换数据库」生效（两步，避免误切）
+function selectDb(name) {
+  const d = DB_LIST.find(x => x.name === name);
+  setDbPick(d ? d.path : name, d ? '已选择列表中的数据库，点「切换数据库」生效' : '');
+  if (d) $('#s-dbpath').scrollIntoView({ block: 'nearest' });
+}
+// ---- 数据库文件浏览器（后端列举目录；解释器无 tkinter，弹不了原生窗口）----
+let FS_PATH = '', FS_PICK = '';
+function openDbBrowser() {
+  FS_PICK = '';
+  $('#db-browser').style.display = 'flex';
+  syncDbPickBtn();
+  fsGo('');
+}
+function closeDbBrowser() { $('#db-browser').style.display = 'none'; }
+// 目录为空则从默认数据目录开始（后端负责解析）
+async function fsGo(dir) {
+  // 用户在「前往」框里手输时，把常见的"贴错"写法先收拾干净：
+  // 去掉首尾空白与成对引号（资源管理器「复制文件地址」常带引号），
+  // 否则会被判成"目录不存在"，而真实目录其实就在那儿。
+  const input = (dir == null ? '' : String(dir)).trim().replace(/^["']|["']$/g, '');
+  const r = await api('/api/database/browse', { method:'POST', body: JSON.stringify({ path: input }) });
+  if (!r.ok) {
+    $('#db-browser-tb tbody').innerHTML =
+      `<tr><td colspan="4" class="empty">${esc(r.msg || '读取目录失败')}</td></tr>`;
+    $('#db-browser-hint').textContent = r.msg || '读取目录失败';
+    // 目录读取失败后，「使用所选文件」不能再带着上一次的上文继续显示为已选中：
+    // 列表已经空了，用户无从确认选中的是哪个文件。
+    FS_PICK = '';
+    syncDbPickBtn();
+    $('#db-browser-places').innerHTML = '';   // 旧快捷按钮指向的目录已不可知，避免误点
+    $('#db-browser-path').value = input;
+    $('#db-browser-up').disabled = true;
+    return;
+  }
+  FS_PATH = r.path;
+  $('#db-browser-path').value = r.path;
+  $('#db-browser-up').disabled = !r.parent;
+  $('#db-browser-up').onclick = () => fsGo(r.parent);
+  // ⚠️ 2026-10-15 修复：原实现是 `onclick="fsGo('${esc(p.path)}')"`，
+  // 而 Windows 路径里的反斜杠在 JS 单引号字符串中会被当**转义符**吃掉：
+  //   'D:\软件设计中\web'  →  实得 'D:软件设计中web'（分隔符全没了）
+  //   'E:\'               →  末尾反斜杠转义了引号 → 整段 SyntaxError → 按钮点了毫无反应
+  // 也就是说**所有 places 快捷按钮都是坏的**，只是路径短时不报错、看着像能用。
+  // 改为 data-* 承载路径 + 事件委托，路径永远作为「数据」而非「代码片段」传递。
+  $('#db-browser-places').innerHTML = (r.places || []).map(p =>
+    `<button class="btn btn-sm" data-place="${esc(p.path)}"${p.disabled ? ' disabled' : ''}
+       title="${esc(p.disabled ? (p.reason || '该位置当前不可用') : p.path)}">${esc(p.label)}</button>`).join('');
+  const n = (r.entries || []).length;
+  const badCnt = (r.entries || []).filter(e => !e.usable).length;
+  $('#db-browser-hint').textContent = n
+    ? `共 ${n} 项（文件夹与 .db 文件）${badCnt ? `，其中 ${badCnt} 项不可用（置灰，悬停看原因）` : ''} · 双击文件夹进入，双击 .db 选中`
+    : '该目录下没有文件夹或 .db 文件';
+  $('#db-browser-tb tbody').innerHTML = n ? r.entries.map(e => e.is_dir
+    ? `<tr class="${e.usable ? 'fs-dir' : 'fs-bad'}" data-kind="dir" data-path="${esc(e.path)}" data-reason="${esc(e.reason || '')}">
+         <td>📁 ${esc(e.name)}</td><td>-</td><td>-</td><td>${e.usable
+           ? '<span class="hint">文件夹</span>'
+           : `<span class="badge badge-red">不可用</span><div class="hint">${esc(e.reason)}</div>`}</td></tr>`
+    : `<tr class="${e.usable ? 'fs-file' : 'fs-bad'}" data-kind="file" data-path="${esc(e.path)}" data-reason="${esc(e.reason || '')}">
+         <td title="${esc(e.path)}">🗄️ ${esc(e.name)}</td><td>${(e.size/1024/1024).toFixed(2)} MB</td><td>${e.mtime}</td>
+         <td>${e.usable ? '<span class="badge badge-green">可用</span>'
+           : `<span class="badge badge-red">不可用</span><div class="hint">${esc(e.reason)}</div>`}</td></tr>`
+  ).join('') : '<tr><td colspan="4" class="empty">没有可显示的文件夹或 .db 文件</td></tr>';
+}
+// 双击：文件夹进入、.db 选中；不可用的项给出具体原因。
+// 用 data-kind 判别，不再靠 class 名单推断：目录也可能被标成 fs-bad（无权限），
+// 那种情况必须提示原因，不能当成「文件夹」直接去进入。
+document.addEventListener('dblclick', ev => {
+  const row = ev.target.closest && ev.target.closest('#db-browser-tb tbody tr[data-path]');
+  if (!row) return;
+  if (row.classList.contains('fs-bad')) return toast(row.dataset.reason || '该项不可用', 'error');
+  if (row.dataset.kind === 'dir') return fsGo(row.dataset.path);
+  dbPick(row.dataset.path);
+});
+// 常用位置快捷按钮：委托绑定一次即可，contents 由 fsGo 反复重绘。
+// disabled 的按钮不派发 click（原生行为），仍由 title 说明不可用原因。
+document.addEventListener('click', ev => {
+  const btn = ev.target.closest && ev.target.closest('#db-browser-places button[data-place]');
+  if (!btn || btn.disabled) return;
+  fsGo(btn.dataset.place);
+});
+// 「使用已选文件」按钮：文案随选中状态变化，未选中时明确写出下一步该做什么，
+// 避免用户面对一个置灰按钮猜它要什么。
+function syncDbPickBtn() {
+  const btn = $('#db-browser-ok');
+  if (!btn) return;
+  btn.disabled = !FS_PICK;
+  btn.textContent = FS_PICK ? '使用已选文件' : '请先双击选中 .db 文件';
+}
+function dbPick(path) {
+  FS_PICK = path;
+  syncDbPickBtn();
+  $('#db-browser-hint').textContent = `已选中：${path}　点「使用所选文件」确认`;
+}
+function useDbPick() {
+  if (!FS_PICK) return toast('请先双击选中一个 .db 文件', 'error');
+  setDbPick(FS_PICK, '已选择该文件，点「切换数据库」生效');
+  closeDbBrowser();
+}
+async function switchDb() {
+  const target = DB_PICK;
+  if (!target) return toast('请先点「浏览文件…」选择数据库文件，或在下方列表中点「选择」', 'error');
+  const old = DB_LIST.find(d => d.is_current);
+  const label = old ? old.name : '当前数据库';
+  if (!confirm(`确定把数据源切换到以下文件？\n\n${target}\n\n切换后立即生效，列表与统计将显示该库的数据；原库「${label}」的数据不会被修改。`)) return;
+  const r = await api('/api/database/switch', { method:'POST', body: JSON.stringify({ path: target }) });
+  if (!r.ok) return toast(r.msg || '切换失败，仍在使用原数据库', 'error');
+  toast(r.msg || '已切换数据库');
+  setDbPick('');                       // 已生效，清空待选状态
+  // 切换后立即刷新当前页面引用的全部数据（设置、备份清单、日志、库列表）
+  await Promise.all([loadDatabases(), loadSettings(), loadBackups(), loadLogs()]);
+}
+loadSettings(); loadBackups(); loadLogs(); loadDatabases(); setDbPick('');
+</script>
+{% endblock %}

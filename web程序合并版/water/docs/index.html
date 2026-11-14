@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>水电费管理系统 Web 版 v1.3.5</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  :root{
+    --navy:#1B2A4A;
+    --gold:#F5A623;
+    --ink:#1f2937;
+    --muted:#6b7280;
+    --line:#e5e7eb;
+    --bg:#ffffff;
+    --soft:#f7f8fa;
+  }
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    color:var(--ink);background:var(--soft);line-height:1.7;-webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:960px;margin:0 auto;padding:0 20px 64px}
+
+  header{background:var(--navy);color:#fff;padding:52px 0 44px;margin-bottom:32px}
+  header .wrap{padding-bottom:0}
+  .tag{display:inline-block;background:var(--gold);color:var(--navy);
+    font-size:12px;font-weight:700;letter-spacing:.08em;padding:4px 12px;border-radius:2px;margin-bottom:16px}
+  h1{font-size:32px;font-weight:700;letter-spacing:-.01em;margin-bottom:10px}
+  .sub{color:#c3cbd9;font-size:15px;max-width:640px}
+  .meta{margin-top:20px;font-size:13px;color:#9aa6bd;border-top:1px solid rgba(255,255,255,.14);padding-top:14px}
+  .meta span{margin-right:22px;display:inline-block}
+
+  section{background:var(--bg);border:1px solid var(--line);border-radius:4px;
+    padding:26px 28px;margin-bottom:20px}
+  h2{font-size:17px;font-weight:700;color:var(--navy);margin-bottom:18px;
+    padding-left:11px;border-left:3px solid var(--gold);line-height:1.3}
+
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .stat{border:1px solid var(--line);border-radius:3px;padding:16px 18px}
+  .stat .n{font-size:26px;font-weight:700;color:var(--navy);line-height:1.2}
+  .stat .n small{font-size:13px;font-weight:600;color:var(--muted);margin-left:3px}
+  .stat .l{font-size:12.5px;color:var(--muted);margin-top:4px}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:600;font-size:12.5px;background:var(--soft)}
+  td:last-child,th:last-child{text-align:right;font-variant-numeric:tabular-nums}
+  tr:last-child td{border-bottom:none}
+
+  code{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;
+    background:var(--soft);border:1px solid var(--line);border-radius:2px;
+    padding:1px 5px;font-size:12.5px;color:var(--navy)}
+  pre{background:var(--navy);color:#e8ecf3;border-radius:3px;padding:16px 18px;
+    overflow-x:auto;font-size:12.5px;line-height:1.85;
+    font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace}
+  pre .c{color:#8b97ad}
+
+  ol,ul{padding-left:20px;font-size:14px}
+  ol li,ul li{margin-bottom:7px}
+  ol li:last-child,ul li:last-child{margin-bottom:0}
+
+  .tree{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;
+    font-size:12.5px;line-height:2;color:#374151;white-space:pre;overflow-x:auto}
+  .tree b{color:var(--navy);font-weight:700}
+
+  .note{background:#fffbf2;border:1px solid #f3e0bd;border-left:3px solid var(--gold);
+    border-radius:3px;padding:14px 16px;font-size:13.5px;color:#7c5a12}
+  .note strong{color:var(--navy)}
+
+  .kv{display:grid;grid-template-columns:130px 1fr;gap:8px 16px;font-size:13.5px}
+  .kv dt{color:var(--muted)}
+  .kv dd{color:var(--ink)}
+
+  footer{text-align:center;color:var(--muted);font-size:12.5px;padding-top:8px}
+
+  @media (max-width:720px){
+    .grid{grid-template-columns:repeat(2,1fr)}
+    h1{font-size:25px}
+    .kv{grid-template-columns:1fr}
+    .kv dt{margin-top:8px}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <span class="tag">FLASK · SQLITE · 本地部署</span>
+    <h1>水电费管理系统 Web 版</h1>
+    <p class="sub">面向物业 / 市场的租户水电抄表、费用核算、收款登记与月度结算一体化管理系统。
+      本页为项目主页，完整源码与数据库均包含在本资源包内。</p>
+    <div class="meta">
+      <span>版本 v1.3.5</span>
+      <span>Flask + SQLite</span>
+      <span>打包日期 2026-09-03</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <section>
+    <h2>系统数据概况</h2>
+    <div class="grid">
+      <div class="stat"><div class="n">17</div><div class="l">在管租户</div></div>
+      <div class="stat"><div class="n">30</div><div class="l">水表 / 电表</div></div>
+      <div class="stat"><div class="n">285</div><div class="l">抄表记录</div></div>
+      <div class="stat"><div class="n">171</div><div class="l">费用单</div></div>
+      <div class="stat"><div class="n">110</div><div class="l">收款记录</div></div>
+      <div class="stat"><div class="n">11</div><div class="l">月度结算</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>功能清单</h2>
+    <div class="grid">
+      <div class="stat"><div class="n" style="font-size:15px">租户与表计</div><div class="l">租户档案、类型、表计安装与变更</div></div>
+      <div class="stat"><div class="n" style="font-size:15px">抄表管理</div><div class="l">月度抄录、批量导入、用量核算</div></div>
+      <div class="stat"><div class="n" style="font-size:15px">费用核算</div><div class="l">分档计价、自动生成费用单</div></div>
+      <div class="stat"><div class="n" style="font-size:15px">收款与凭证</div><div class="l">多次收款、收款凭证 PDF 导出</div></div>
+      <div class="stat"><div class="n" style="font-size:15px">欠费与结算</div><div class="l">欠费追踪、月度结算单</div></div>
+      <div class="stat"><div class="n" style="font-size:15px">报表与后台</div><div class="l">报表导出、用户权限、备份恢复</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>技术栈</h2>
+    <dl class="kv">
+      <dt>后端</dt><dd>Python 3 + Flask 2.x（蓝图拆分，12 个业务模块）</dd>
+      <dt>数据库</dt><dd>SQLite（WAL 模式），单文件 <code>water_electricity.db</code>，5.14 MB</dd>
+      <dt>前端</dt><dd>服务端 Jinja2 模板 + 原生 JavaScript，无前端框架、无外部 CDN 依赖</dd>
+      <dt>报表导出</dt><dd>openpyxl（Excel）、reportlab（PDF 凭证与报表）</dd>
+      <dt>安全</dt><dd>bcrypt 密码校验、登录失败锁定、会话校验装饰器</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>资源包目录结构</h2>
+    <div class="tree"><b>水电费管理系统Web版</b>/
+├── index.html          本说明页
+├── app.py              主程序入口（工厂装配 + 蓝图注册）
+├── web_data.py         数据访问层（全部 SQL 与业务逻辑）
+├── helpers.py          共享工具（登录校验、金额与文件名处理）
+├── run_cloud.sh        云端/服务器启动脚本（绑 0.0.0.0，读 $PORT）
+├── requirements.txt    依赖清单
+├── config.json         运行配置
+├── blueprints/         12 个业务蓝图
+│   ├── views.py        登录 + 页面路由
+│   ├── tenants.py      租户
+│   ├── meters.py       表计
+│   ├── readings.py     抄表（含 Excel 批量导入）
+│   ├── prices.py       单价
+│   ├── charges.py      费用
+│   ├── payments.py     收款（含凭证 PDF）
+│   ├── arrears.py      欠费
+│   ├── settlements.py  结算
+│   ├── reports.py      报表
+│   └── admin.py        仪表盘 / 用户 / 设置 / 备份
+├── templates/          15 个页面模板
+├── static/             style.css + app.js
+└── water_electricity.db   业务数据库（含全部数据）</div>
+  </section>
+
+  <section>
+    <h2>本地启动步骤</h2>
+    <ol>
+      <li>安装依赖：<code>pip install -r requirements.txt</code></li>
+      <li>启动服务：<code>python app.py</code>（默认监听 <code>http://127.0.0.1:8088</code>）</li>
+      <li>浏览器打开上述地址，使用默认账号 <code>admin</code> / <code>admin</code> 登录</li>
+      <li>需要局域网共享时，设置环境变量后再启动：<code>HOST=0.0.0.0</code></li>
+    </ol>
+    <pre style="margin-top:16px"><span class="c"># Linux / macOS 服务器部署</span>
+HOST=0.0.0.0 PORT=8088 sh run_cloud.sh
+
+<span class="c"># Windows 双击 start.bat 亦可（默认仅本机访问）</span></pre>
+  </section>
+
+  <section>
+    <h2>数据库表清单</h2>
+    <table>
+      <thead><tr><th>表名</th><th>说明</th><th>记录数</th></tr></thead>
+      <tbody>
+        <tr><td><code>tenants</code></td><td>租户档案</td><td>17</td></tr>
+        <tr><td><code>meters</code></td><td>水表 / 电表</td><td>30</td></tr>
+        <tr><td><code>meter_readings</code></td><td>抄表记录</td><td>285</td></tr>
+        <tr><td><code>charges</code></td><td>费用单</td><td>171</td></tr>
+        <tr><td><code>payments</code></td><td>收款记录</td><td>110</td></tr>
+        <tr><td><code>settlements</code></td><td>月度结算</td><td>11</td></tr>
+        <tr><td><code>prices</code></td><td>单价方案</td><td>4</td></tr>
+        <tr><td><code>users</code></td><td>系统用户</td><td>2</td></tr>
+        <tr><td><code>operation_logs</code></td><td>操作日志</td><td>349</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>使用说明</h2>
+    <div class="note">
+      <strong>关于本资源包：</strong>这是一个 Python 后端应用，云空间只能托管静态页面，无法直接运行它。
+      本页是项目主页，完整源码与数据库都打包在同一个资源包里，下载后按上方「本地启动步骤」即可运行。
+      <br><br>
+      <strong>数据说明：</strong>包内 <code>water_electricity.db</code> 为 2026-09-03 的完整备份，
+      含全部租户、抄表、费用与收款数据，可作为恢复源直接使用。
+    </div>
+  </section>
+
+  <footer>水电费管理系统 Web 版 v1.3.5 · 2026-09-03 打包</footer>
+
+</div>
+</body>
+</html>

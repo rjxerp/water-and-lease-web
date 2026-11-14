@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}水电表管理 - 水电费管理系统{% endblock %}
+{% block page_title %}水电表管理{% endblock %}
+{% block content %}
+<div class="toolbar">
+  <input type="text" id="kw" class="input" placeholder="搜索表编号/位置" style="width:220px">
+  <select id="f-tenant" class="input" style="width:180px"><option value="">全部租户</option></select>
+  <button class="btn btn-primary" onclick="load()">搜索</button>
+  <button class="btn" onclick="resetFilter()">重置</button>
+  <span class="spacer"></span>
+  <button class="btn" onclick="exportExcel()">⬇ 导出</button>
+  <button class="btn btn-primary" onclick="$('#file-import').click()">⬆ 导入</button>
+  <input type="file" id="file-import" accept=".xlsx,.xls" style="display:none" onchange="importExcel(this)">
+  <button class="btn btn-primary" onclick="openEdit()">＋ 新增水电表</button>
+</div>
+<div class="panel">
+  <div class="table-foot" style="padding-top:0;padding-bottom:10px;justify-content:flex-start">
+    <span id="count">共 0 条</span>
+  </div>
+  <table class="table sortable" id="tb">
+    <thead><tr>
+      <th>ID</th><th>表编号</th><th>类型</th><th>所属租户</th><th>位置</th><th>初始读数</th><th>状态</th><th style="width:130px">操作</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <div id="pager"></div>
+</div>
+
+<div class="modal-mask" id="modal" style="display:none">
+  <div class="modal">
+    <div class="modal-title" id="modal-title">新增水电表</div>
+    <div class="modal-body">
+      <input type="hidden" id="f-id">
+      <div class="form-grid">
+        <div class="field"><label>表编号 *</label><input id="f-no" class="input"></div>
+        <div class="field"><label>表类型 *</label>
+          <select id="f-type" class="input"><option value="水">水表</option><option value="电">电表</option></select>
+        </div>
+        <div class="field"><label>所属租户 *</label><select id="f-tenant-id" class="input"></select></div>
+        <div class="field"><label>状态</label>
+          <select id="f-status" class="input"><option>正常</option><option>停用</option><option>维修</option></select>
+        </div>
+        <div class="field span2"><label>位置</label><input id="f-location" class="input"></div>
+        <div class="field"><label>初始读数</label><input id="f-initial" class="input" type="number" step="0.01" value="0"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="save()">保存</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let meters = [];
+let curPage = 1, pageSize = 20, totalPages = 0;
+async function loadTenants() {
+  const r = await api('/api/tenants?all=1');
+  const opts = r.data.map(t => `<option value="${t.id}">${esc(t.name)}${t.deactivated?'（停用）':''}</option>`).join('');
+  $('#f-tenant').innerHTML = '<option value="">全部租户</option>' + opts;
+  $('#f-tenant-id').innerHTML = opts;
+}
+async function load(page) {
+  curPage = page || 1;
+  const kw = $('#kw').value, tid = $('#f-tenant').value;
+  const r = await api(`/api/meters?keyword=${encodeURIComponent(kw)}&tenant_id=${tid}&page=${curPage}&size=${pageSize}`);
+  meters = r.data || [];
+  totalPages = r.pages || 0;
+  if (curPage > totalPages && totalPages > 0) { curPage = totalPages; return load(curPage); }
+  $('#tb tbody').innerHTML = meters.map(m => `<tr>
+    <td>${m.id}</td><td>${esc(m.meter_no)}</td>
+    <td><span class="badge ${m.meter_type==='水'?'badge-blue':'badge-orange'}">${m.meter_type}表</span></td>
+    <td>${esc(m.tenant_name||'')}</td><td>${esc(m.location)}</td><td>${m.initial_reading}</td>
+    <td>${esc(m.status)}</td>
+    <td class="ops">
+      <button class="btn btn-sm" onclick="openEditById(${m.id})">编辑</button>
+      <button class="btn btn-sm btn-danger" onclick="del(${m.id})">删除</button>
+    </td></tr>`).join('');
+  $('#count').textContent = `共 ${r.total || 0} 条`;
+  makePager({ target:'#pager', page: curPage, pages: totalPages, total: r.total || 0, size: pageSize, onGo: load, onSize: setSize });
+}
+function setSize(s) { pageSize = s; load(1); }
+function resetFilter(){ $('#kw').value=''; $('#f-tenant').value=''; load(); }
+function exportExcel(){ location.href='/api/meters/export'; }
+async function importExcel(input){
+  if (!input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  const r = await api('/api/meters/import', { method:'POST', body:fd });
+  input.value = '';
+  if (!r.ok) return toast(r.msg||'导入失败','error');
+  toast(r.msg, r.failed>0 ? 'warn' : 'success');
+  if (r.failed_reasons && r.failed_reasons.length) {
+    setTimeout(()=>alert('失败明细：\n' + r.failed_reasons.join('\n')), 300);
+  }
+  load();
+}
+function openEditById(id) {
+  const m = meters.find(x => String(x.id) === String(id));
+  if (m) openEdit(m);
+}
+function openEdit(m) {
+  $('#modal-title').textContent = m ? '编辑水电表' : '新增水电表';
+  $('#f-id').value = m ? m.id : '';
+  $('#f-no').value = m ? m.meter_no : '';
+  $('#f-type').value = m ? m.meter_type : '水';
+  $('#f-tenant-id').value = m ? m.tenant_id : '';
+  $('#f-status').value = m ? m.status : '正常';
+  $('#f-location').value = m ? m.location : '';
+  $('#f-initial').value = m ? m.initial_reading : 0;
+  showModal();
+}
+async function save() {
+  const d = { meter_no:$('#f-no').value.trim(), meter_type:$('#f-type').value, tenant_id:$('#f-tenant-id').value,
+    status:$('#f-status').value, location:$('#f-location').value.trim(), initial_reading:$('#f-initial').value };
+  if (!d.meter_no) return toast('表编号不能为空','error');
+  if (!d.tenant_id) return toast('请选择所属租户','error');
+  const id = $('#f-id').value;
+  const r = await api(id ? `/api/meters/${id}` : '/api/meters', { method: id ? 'PUT' : 'POST', body: JSON.stringify(d) });
+  if (!r.ok) return toast(r.msg||'保存失败','error');
+  toast('保存成功'); closeModal(); load();
+}
+async function del(id) {
+  const m = meters.find(x => String(x.id) === String(id));
+  const no = m ? m.meter_no : id;
+  if (!confirm(`确定删除表「${no}」？`)) return;
+  const r = await api(`/api/meters/${id}`, { method: 'DELETE' });
+  if (!r.ok) return toast(r.msg||'删除失败','error');
+  toast('已删除'); load();
+}
+loadTenants(); load();
+</script>
+{% endblock %}

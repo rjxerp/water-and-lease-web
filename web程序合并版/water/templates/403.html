@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}无访问权限 · 水电费管理系统{% endblock %}
+{% block page_title %}无访问权限{% endblock %}
+{% block content %}
+<div class="card" style="padding:28px 30px;max-width:640px;">
+  <div style="font-size:34px;line-height:1;margin-bottom:12px;">🚫</div>
+  <h3 style="margin:0 0 12px;font-size:18px;font-weight:600;">403 · {{ reason or '您没有访问该资源的权限' }}</h3>
+  <p style="color:#6B7280;line-height:2;margin:0 0 6px;">
+    当前账号角色：<b style="color:#111827;">{{ role }}</b>
+  </p>
+  <p style="color:#6B7280;line-height:2;margin:0 0 20px;">
+    本系统中「租户 / 水电表 / 价格 / 费用 / 收费 / 欠费 / 结算 / 用户 / 系统设置」的维护仅限
+    <b style="color:#111827;">管理员</b>；抄表员可进行抄表录入、抄表导入与报表导出。
+    如需调整权限，请联系系统管理员。
+  </p>
+  <a class="btn btn-primary" href="{{ url_for('views.dashboard') }}">返回仪表盘</a>
+</div>
+{% endblock %}

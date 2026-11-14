@@ -1,0 +1,35 @@
+# ============================================================
+# 合并版统一依赖清单（water/ + lease/ 两组子系统共用）
+# 安装：pip install -r requirements.txt（或由 run.py 启动时自动安装）
+# ============================================================
+
+# ---- 共享依赖（Excel/PDF 导出）----
+# reportlab 下限来自租赁子系统的 CVE-2023-33733 安全要求（3.6.12 及以下存在
+# rl_safe_eval 代码注入 RCE，回归见 lease/backend/test_pdf_security.py）
+openpyxl>=3.0.9
+reportlab>=3.6.13
+
+# ---- 水电费子系统（water/，Flask，默认端口 8088）----
+flask>=2.0
+bcrypt>=4.0
+xlrd>=2.0
+
+# ---- 租赁合同子系统（lease/，FastAPI，默认端口 8000）----
+fastapi>=0.100.0
+uvicorn>=0.23.0
+python-multipart>=0.0.9
+PyJWT>=2.8.0
+
+# ---- 生产模式 WSGI 服务器（第三批 · Task #22）----
+# `run.py --prod` 让 water 子系统改用 waitress（纯 Python、多线程 WSGI，Windows 上免编译）。
+# 未安装时 water/app.py 会自动回退 Flask 自带服务器，**不会启动失败**，只是仍是单线程开发服务器。
+# lease 侧本来就是 uvicorn（生产级 ASGI），不需要额外依赖。
+waitress>=2.1.2
+
+# ---- 测试期依赖（第三批 · Task #21）----
+# 跑统一回归（run_tests.py）时需要：starlette 1.7+ 的 TestClient 依赖 httpx2。
+# 系统运行本身不需要它，装上无副作用。
+httpx2
+
+# 可选增强（未装不影响运行）：psutil 用于租赁子系统数据库锁定时的进程检测
+# psutil>=5.9

@@ -1,0 +1,270 @@
+{% extends "base.html" %}
+{% block title %}收费管理 - 水电费管理系统{% endblock %}
+{% block page_title %}收费管理{% endblock %}
+{% block content %}
+<div class="toolbar">
+  <input type="month" id="f-month" class="input" style="width:160px">
+  <input type="text" id="kw" class="input" placeholder="租户名称" style="width:180px">
+  <button class="btn btn-primary" onclick="load()">搜索</button>
+  <button class="btn" onclick="resetFilter()">重置</button>
+  <span class="spacer"></span>
+  <button class="btn btn-primary" onclick="openNewCharge()">＋ 收费</button>
+  <button class="btn btn-danger" onclick="batchDelete()">批量删除</button>
+  <button class="btn" onclick="exportXlsx()">⬇ 导出收费表</button>
+</div>
+<div class="panel">
+  <div class="table-foot" style="padding-top:0;padding-bottom:10px;justify-content:flex-start">
+    <span id="count">共 0 条</span><span id="stats" class="ml"></span>
+  </div>
+  <table class="table sortable" id="tb">
+    <thead><tr>
+      <th data-sort="no" style="width:36px"><input type="checkbox" id="check-all" title="全选本页" onchange="toggleAll(this)"></th>
+      <th>ID</th><th>费用月份</th><th>收费日期</th><th>租户名称</th><th>金额(元)</th><th>收费方式</th><th>收费人</th><th>备注</th><th>结算日期</th><th style="width:150px">操作</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <div id="pager"></div>
+</div>
+
+<div class="modal-mask" id="modal" style="display:none">
+  <div class="modal modal-lg">
+    <div class="modal-title" id="modal-title">费用详情与收费</div>
+    <div class="modal-body">
+      <div id="match-box" style="display:none">
+        <div class="sub-title">选择租户与月份，自动匹配费用</div>
+        <div class="form-grid">
+          <div class="field"><label>租户 *</label>
+            <select id="m-tenant" class="input" onchange="onMatchChange()"></select>
+          </div>
+          <div class="field"><label>费用月份 *</label>
+            <input id="m-month" class="input" type="month" onchange="onMatchChange()">
+          </div>
+          <div class="field span2"><label>匹配结果</label><div id="m-result" class="match-result">请选择租户和月份后自动匹配</div></div>
+        </div>
+        <div class="divider"></div>
+      </div>
+      <div id="detail-box"></div>
+      <div class="divider"></div>
+      <div class="form-grid">
+        <div class="field"><label>收费金额(元) *</label><input id="p-amount" class="input" type="text" inputmode="decimal" placeholder="请输入金额" style="text-align:right"></div>
+        <div class="field"><label>收费方式</label>
+          <select id="p-method" class="input"><option>现金</option><option>微信</option><option>支付宝</option><option>银行转账</option><option>其他</option></select>
+        </div>
+        <div class="field"><label>收费日期 *</label><input id="p-date" class="input" type="date"></div>
+        <div class="field"><label>收费人</label><input id="p-payer" class="input"></div>
+        <div class="field span2"><label>备注</label><input id="p-notes" class="input"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal()">关闭</button>
+      <button class="btn btn-primary" onclick="savePayment()">确认收费</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let payments = [];
+let currentCharge = null;
+let tenants = [];
+let curPage = 1, pageSize = 20, totalPages = 0;
+
+const params = new URLSearchParams(window.location.search);
+const presetChargeId = params.get('charge_id');
+const CURRENT_USER = {{ current_user.username|tojson }};
+
+async function load(page) {
+  curPage = page || 1;
+  const month = $('#f-month').value, kw = $('#kw').value;
+  const r = await api(`/api/payments?month=${month}&keyword=${encodeURIComponent(kw)}&page=${curPage}&size=${pageSize}`);
+  payments = r.data || [];
+  totalPages = r.pages || 0;
+  if (curPage > totalPages && totalPages > 0) { curPage = totalPages; return load(curPage); }
+  const st = r.stats || {};
+  $('#tb tbody').innerHTML = payments.map(p => `<tr>
+    <td><input type="checkbox" class="row-check" value="${p.id}"></td>
+    <td>${p.id}</td><td>${p.charge_month}</td><td>${p.payment_date}</td>
+    <td>${esc(p.tenant_name)}</td><td><b>${p.amount}</b></td>
+    <td>${esc(p.payment_method)}</td><td>${esc(p.payer||'')}</td><td>${esc(p.notes||'')}</td>
+    <td>${esc(p.settle_date||'-')}</td>
+    <td class="ops">
+      <button class="btn btn-sm" onclick="receipt(${p.id})" title="下载 PDF 收费凭证">凭证</button>
+      <button class="btn btn-sm btn-danger" onclick="del(${p.id})">删除</button>
+    </td></tr>`).join('');
+  $('#check-all').checked = false;
+  $('#count').textContent = `共 ${r.total || 0} 条`;
+  $('#stats').textContent = `｜收费合计: ¥${(st.amount || 0).toFixed(2)}`;
+  makePager({ target:'#pager', page: curPage, pages: totalPages, total: r.total || 0, size: pageSize, onGo: load, onSize: setSize });
+}
+function setSize(s) { pageSize = s; load(1); }
+
+function resetFilter(){ $('#f-month').value=''; $('#kw').value=''; load(); }
+
+function receipt(id) {
+  window.location = `/api/payments/${id}/receipt`;
+}
+
+async function loadTenants() {
+  const r = await api('/api/tenants');
+  if (!r.ok) return;
+  tenants = r.data || [];
+  $('#m-tenant').innerHTML = '<option value="">请选择租户</option>' +
+    tenants.map(t => `<option value="${t.id}">${esc(t.name)}（${esc(t.type||'')}）</option>`).join('');
+}
+
+// ===== P0-3 收费自动匹配：从收费页新建收费 =====
+async function openNewCharge() {
+  currentCharge = null;
+  $('#match-box').style.display = '';
+  $('#modal-title').textContent = '新建收费（自动匹配费用）';
+  $('#detail-box').innerHTML = '';
+  $('#p-amount').value = '';
+  $('#p-method').value = '现金';
+  $('#p-date').value = new Date().toISOString().slice(0,10);
+  $('#p-payer').value = CURRENT_USER;
+  $('#p-notes').value = '';
+  $('#m-result').textContent = '请选择租户和月份后自动匹配';
+  $('#m-result').className = 'match-result';
+  if (!tenants.length) await loadTenants();
+  showModal();
+}
+
+async function onMatchChange() {
+  const tid = $('#m-tenant').value, month = $('#m-month').value;
+  if (!tid || !month) {
+    $('#m-result').textContent = '请选择租户和月份后自动匹配';
+    $('#m-result').className = 'match-result';
+    return;
+  }
+  const r = await api(`/api/charges?tenant_id=${tid}&month=${month}`);
+  const list = (r.data || []).filter(c => c.tenant_id == tid && c.month === month);
+  const c = list[0];
+  if (!c) {
+    $('#m-result').textContent = `⚠️ 该租户 ${month} 月暂无费用记录，请先在「费用管理」计算费用`;
+    $('#m-result').className = 'match-result warn';
+    currentCharge = null;
+    $('#p-amount').value = '';
+    return;
+  }
+  currentCharge = { id: c.id, tenant_name: c.tenant_name, tenant_type: c.tenant_type,
+    month: c.month, total_charge: c.total_charge, paid_amount: c.paid_amount || 0 };
+  const remain = (c.total_charge - (c.paid_amount||0)).toFixed(2);
+  $('#m-result').innerHTML = `✅ 已匹配：<b>${esc(c.tenant_name)}</b> ${c.month} 月，应收 <b>${c.total_charge}</b> 元，已收 ${c.paid_amount||0} 元，<b style="color:#DC2626">待收 ${remain}</b> 元`;
+  $('#m-result').className = 'match-result ok';
+  $('#p-amount').value = remain > 0 ? remain : '';
+}
+
+// ===== 从费用管理跳转（已有 charge_id）：显示费用详情 =====
+async function openCharge(chargeId) {
+  const r = await api(`/api/charges/${chargeId}/detail`);
+  if (!r.ok) return toast('费用不存在','error');
+  currentCharge = r.data;
+  const c = currentCharge;
+  const remain = (c.total_charge - c.paid_amount).toFixed(2);
+  $('#match-box').style.display = 'none';
+  $('#modal-title').textContent = '费用详情与收费';
+  $('#detail-box').innerHTML = `
+    <div class="detail-grid">
+      <div><span class="dl">租户</span><b>${esc(c.tenant_name)}</b>（${esc(c.tenant_type||'')}）</div>
+      <div><span class="dl">月份</span>${c.month}</div>
+      <div><span class="dl">用水量</span>${c.water_usage} 吨 × ${c.water_price} = ${c.water_charge} 元</div>
+      <div><span class="dl">用电量</span>${c.electricity_usage} 度 × ${c.electricity_price} = ${c.electricity_charge} 元</div>
+      <div><span class="dl">总费用</span><b>${c.total_charge}</b> 元</div>
+      <div><span class="dl">已收</span>${c.paid_amount} 元</div>
+      <div><span class="dl">待收</span><b style="color:#DC2626">${remain}</b> 元</div>
+      <div><span class="dl">状态</span><span class="badge ${c.status==='已缴'?'badge-green':c.status==='部分缴纳'?'badge-orange':'badge-red'}">${c.status}</span></div>
+    </div>
+    <div class="sub-title">收费记录</div>
+    <table class="table table-sm">
+      <thead><tr><th>日期</th><th>金额</th><th>方式</th><th>收费人</th><th>备注</th></tr></thead>
+      <tbody>${c.payments.length ? c.payments.map(p=>`<tr><td>${p.payment_date}</td><td>${p.amount}</td><td>${esc(p.payment_method)}</td><td>${esc(p.payer||'')}</td><td>${esc(p.notes||'')}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">暂无收费记录</td></tr>'}</tbody>
+    </table>`;
+  $('#p-amount').value = remain > 0 ? remain : '';
+  $('#p-method').value = '现金';
+  $('#p-date').value = new Date().toISOString().slice(0,10);
+  $('#p-payer').value = CURRENT_USER;
+  $('#p-notes').value = '欠费单条收费';
+  showModal();
+}
+
+async function savePayment() {
+  if (!currentCharge) return toast('请先匹配费用记录','warn');
+  const amount = parseFloat($('#p-amount').value);
+  if (!amount || amount <= 0) return toast('请输入收费金额','error');
+  const d = { charge_id: currentCharge.id, amount, payment_method: $('#p-method').value,
+    payment_date: $('#p-date').value, payer: $('#p-payer').value.trim(), notes: $('#p-notes').value.trim() };
+  if (!d.payment_date) return toast('请选择收费日期','error');
+  const r = await api('/api/payments', { method:'POST', body: JSON.stringify(d) });
+  if (!r.ok) return toast(r.msg||'收费失败','error');
+  toast('收费成功');
+  closeModal();
+  load();
+}
+
+// 校验某行是否已结算：结算日期有值（非 null / undefined / 空串 / 纯空白）即视为已结算
+function isSettled(row) {
+  const v = row && row.settle_date;
+  return v !== null && v !== undefined && String(v).trim() !== '';
+}
+async function del(id) {
+  const row = payments.find(p => String(p.id) === String(id));
+  if (row && isSettled(row)) {
+    // 已结算：阻断删除，不弹确认框、不发起任何接口请求
+    alert('该记录已结算，不能删除！');
+    return;
+  }
+  if (!confirm('确定删除该收费记录？（费用状态将重新计算）')) return;
+  const r = await api(`/api/payments/${id}`, { method:'DELETE' });
+  if (!r.ok) return toast(r.msg||'删除失败','error');
+  toast('已删除'); load();
+  if (currentCharge) openCharge(currentCharge.id);
+}
+
+// ===== 批量删除 =====
+function toggleAll(master) {
+  document.querySelectorAll('.row-check').forEach(c => c.checked = master.checked);
+}
+function selectedIds() {
+  return [...document.querySelectorAll('.row-check:checked')].map(c => c.value);
+}
+async function batchDelete() {
+  const ids = selectedIds();
+  // 1) 未勾选任何记录：明确提示并阻止
+  if (!ids.length) {
+    alert('请先勾选要删除的收费记录');
+    return;
+  }
+  // 2) 先过既有的删除规则校验：已结算的记录不能删除（与单条删除规则一致）
+  const blocked = payments.filter(p => ids.includes(String(p.id)) && isSettled(p));
+  if (blocked.length) {
+    const names = blocked.map(p => `#${p.id} ${p.tenant_name}（${p.charge_month}）`).join('\n');
+    alert(`以下 ${blocked.length} 条记录已结算，不能删除：\n${names}\n\n请取消勾选这些记录后重试。`);
+    return;
+  }
+  // 3) 确认框
+  if (!confirm(`确定删除选中的 ${ids.length} 条收费记录？删除后费用状态将重新计算，且不可恢复。`)) return;
+  // 4) 发起批量删除（服务端逐条复用既有校验规则，权威校验）
+  const r = await api('/api/payments/batch-delete', { method:'POST', body: JSON.stringify({ ids }) });
+  if (!r.ok) return toast(r.msg || '批量删除失败', 'error');
+  // 5) 提示删除结果（成功条数 + 失败原因）并刷新列表
+  const failed = r.failed || [];
+  if (failed.length) {
+    const detail = failed.map(f => `#${f.id}：${f.reason}`).join('；');
+    toast(`删除成功 ${r.deleted} 条，失败 ${failed.length} 条（${detail}）`, 'warn');
+  } else {
+    toast(`已删除 ${r.deleted} 条收费记录`);
+  }
+  load();
+}
+
+function exportXlsx() {
+  window.location = `/api/payments/export?month=${$('#f-month').value}`;
+}
+
+// 入口：初次进入不自动加载明细列表（用户查询/筛选后才请求数据）
+if (presetChargeId) {
+  // 等待页面就绪后打开费用详情
+  setTimeout(() => openCharge(presetChargeId), 300);
+}
+</script>
+{% endblock %}

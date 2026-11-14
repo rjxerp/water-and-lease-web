@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>综合贸易 · 门面租赁管理系统</title>
+<link rel="icon" href="/static/logo.png" type="image/png">
+<link rel="stylesheet" href="/static/css/style.css?v=20260911f">
+</head>
+<body>
+<div id="app" class="app" hidden>
+  <!-- 顶部栏 -->
+  <header class="topbar">
+    <button class="hamburger" id="hamburger" aria-label="菜单">☰</button>
+    <div class="topbar-title">
+      <img class="topbar-logo" src="/static/logo.png" alt="Logo">
+      <span class="brand" id="brand">综合贸易</span>
+      <span class="app-name" id="appName">门面租赁管理系统</span>
+      <span class="db-badge" id="dbBadge" title="当前数据库"></span>
+    </div>
+    <div class="topbar-right">
+      <span class="datetime" id="datetime"></span>
+      <div class="user-menu">
+        <select id="themeSelect" class="theme-select" title="切换主题">
+          <option value="default">默认主题</option>
+          <option value="dark">深色主题</option>
+          <option value="blue">蓝色主题</option>
+          <option value="classic">经典主题</option>
+        </select>
+        <span class="user-name" id="userName"></span>
+        <span class="role-badge" id="userRole"></span>
+        <button class="btn btn-sm" id="changePwdBtn">修改密码</button>
+        <button class="btn btn-sm btn-outline" id="logoutBtn">退出</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- 侧边导航 -->
+    <nav class="sidebar" id="sidebar">
+      <a class="nav-item" data-page="dashboard" href="#dashboard"><span class="nav-icon">📊</span>仪表盘</a>
+      <a class="nav-item" data-page="contracts" href="#contracts"><span class="nav-icon">📄</span>合同管理</a>
+      <a class="nav-item" data-page="rents" href="#rents"><span class="nav-icon">💰</span>租金管理</a>
+      <a class="nav-item" data-page="adjustments" href="#adjustments"><span class="nav-icon">🔧</span>租金调整</a>
+      <a class="nav-item" data-page="reports" href="#reports"><span class="nav-icon">📈</span>报表统计</a>
+      <a class="nav-item" data-page="basic" href="#basic"><span class="nav-icon">🏠</span>基础资料</a>
+      <a class="nav-item" data-page="settings" href="#settings" id="navSettings"><span class="nav-icon">⚙️</span>系统设置</a>
+      <a class="nav-item" data-page="notes" href="#notes"><span class="nav-icon">📝</span>笔记</a>
+      <a class="nav-item" data-page="about" href="#about"><span class="nav-icon">ℹ️</span>关于</a>
+    </nav>
+
+    <!-- 主内容 -->
+    <main class="content" id="content">
+      <!-- 页面容器：各模块由 JS 渲染 -->
+    </main>
+  </div>
+
+  <!-- 模态框 -->
+  <div class="modal-mask" id="modalMask" hidden>
+    <div class="modal" id="modalBox">
+      <div class="modal-header">
+        <h3 id="modalTitle"></h3>
+        <button class="modal-close" id="modalClose">×</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- 提示条 -->
+  <div class="toast" id="toast" hidden></div>
+</div>
+
+<script src="/static/vendor/chart.umd.js?v=20260911f"></script>
+<script src="/static/vendor/chartjs-plugin-datalabels.min.js?v=20260911f"></script>
+<script>if (window.ChartDataLabels) { Chart.register(ChartDataLabels); }</script>
+<script src="/static/js/app.js?v=20260918d"></script>
+<script src="/static/js/contracts.js?v=20260917c"></script>
+<script src="/static/js/rents.js?v=20260911f"></script>
+<script src="/static/js/reports.js?v=20260918c"></script>
+<script src="/static/js/basic.js?v=20260911f"></script>
+<script src="/static/js/settings.js?v=20260918d"></script>
+<script src="/static/js/notes.js?v=20260911f"></script>
+<script src="/static/js/adjustments.js?v=20260911f"></script>
+</body>
+</html>

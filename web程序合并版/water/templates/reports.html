@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}报表中心 - 水电费管理系统{% endblock %}
+{% block page_title %}报表中心{% endblock %}
+{% block content %}
+<div class="toolbar">
+  <select id="f-type" class="input" style="width:170px" onchange="onTypeChange()">
+    <option value="monthly">月度水电费报表</option>
+    <option value="tenant_detail">租户费用明细</option>
+    <option value="payment_stat">收费统计报表</option>
+    <option value="settlement">结算报表</option>
+  </select>
+  <input type="month" id="f-month" class="input" style="width:160px">
+  <select id="f-tenant" class="input" style="width:180px" style2=""><option value="">全部租户</option></select>
+  <button class="btn btn-primary" onclick="load()">查询</button>
+  <span class="spacer"></span>
+  <button class="btn" onclick="exportFile('xlsx')">⬇ 导出 Excel</button>
+  <button class="btn" onclick="exportFile('pdf')">⬇ 导出 PDF</button>
+</div>
+<div id="summary-box" class="summary-box"></div>
+<div class="panel">
+  <div class="panel-title" id="report-title">月度水电费报表</div>
+  <table class="table sortable" id="tb">
+    <thead><tr>
+      <th>序号</th><th>月份</th><th>租户名称</th><th>类型</th><th>用水量</th><th>水费</th><th>用电量</th><th>电费</th><th>总费用</th><th>已收</th><th>状态</th>
+    </tr></thead>
+    <tbody><tr><td colspan="12" class="empty">请设置查询条件后点击「查询」查看明细</td></tr></tbody>
+  </table>
+  <div class="table-foot"><span id="count">共 0 条</span></div>
+</div>
+<div id="chart-panel" class="panel" style="display:none">
+  <div class="panel-title">收费方式占比</div>
+  <div class="chart-wrap"><svg id="pay-chart" viewBox="0 0 720 220" preserveAspectRatio="xMidYMid meet"></svg></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let reportData = null;
+async function loadTenants() {
+  const r = await api('/api/tenants?all=1');
+  $('#f-tenant').innerHTML = '<option value="">全部租户</option>' + r.data.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');
+}
+function onTypeChange() {
+  const t = $('#f-type').value;
+  $('#f-month').style.display = (t === 'tenant_detail') ? 'none' : '';
+  $('#f-tenant').style.display = (t === 'tenant_detail') ? '' : 'none';
+}
+async function load() {
+  const t = $('#f-type').value, month = $('#f-month').value, tid = $('#f-tenant').value;
+  const r = await api(`/api/reports?type=${t}&month=${month}&tenant_id=${tid}`);
+  if (!r.ok) return toast(r.msg||'查询失败','error');
+  reportData = r;
+  render(t, r, month);
+}
+function render(t, r, month) {
+  const titles = { monthly:'月度水电费报表', tenant_detail:'租户费用明细', payment_stat:'收费统计报表', settlement:'结算报表' };
+  $('#report-title').textContent = titles[t] + (month && t!=='tenant_detail' ? `（${month}）` : '');
+  let thead = '', rows = '';
+  if (t === 'monthly') {
+    thead = `<tr><th>序号</th><th>月份</th><th>租户名称</th><th>类型</th><th>用水量</th><th>水费</th><th>用电量</th><th>电费</th><th>总费用</th><th>已收</th><th>状态</th></tr>`;
+    rows = r.rows.map((x,i)=>`<tr><td>${i+1}</td><td>${x.month}</td><td>${esc(x.tenant_name)}</td><td>${esc(x.tenant_type||'')}</td><td>${x.water_usage}</td><td>${x.water_charge}</td><td>${x.electricity_usage}</td><td>${x.electricity_charge}</td><td><b>${x.total_charge}</b></td><td>${x.paid_amount}</td><td><span class="badge ${x.status==='已缴'?'badge-green':x.status==='部分缴纳'?'badge-orange':'badge-red'}">${x.status}</span></td></tr>`).join('');
+    const byTypeHtml = Object.entries(r.by_type).map(([k,v])=>`<span class="chip">${esc(k)}：${v.count}户 / ${v.total.toFixed(2)}元</span>`).join('');
+    $('#summary-box').innerHTML = `<b>${r.summary.count}</b> 户　应收 <b>¥${r.summary.total.toFixed(2)}</b>　已收 <b>¥${r.summary.paid.toFixed(2)}</b>　未收 <b>¥${(r.summary.total-r.summary.paid).toFixed(2)}</b>　${byTypeHtml}`;
+  } else if (t === 'tenant_detail') {
+    thead = `<tr><th>序号</th><th>月份</th><th>租户名称</th><th>用水量</th><th>水费</th><th>用电量</th><th>电费</th><th>总费用</th><th>已收</th><th>状态</th></tr>`;
+    rows = r.rows.map((x,i)=>`<tr><td>${i+1}</td><td>${x.month}</td><td>${esc(x.tenant_name)}</td><td>${x.water_usage}</td><td>${x.water_charge}</td><td>${x.electricity_usage}</td><td>${x.electricity_charge}</td><td><b>${x.total_charge}</b></td><td>${x.paid_amount}</td><td><span class="badge ${x.status==='已缴'?'badge-green':x.status==='部分缴纳'?'badge-orange':'badge-red'}">${x.status}</span></td></tr>`).join('');
+    $('#summary-box').innerHTML = `共 <b>${r.summary.count}</b> 条　费用合计 <b>¥${r.summary.total.toFixed(2)}</b>　已收 <b>¥${r.summary.paid.toFixed(2)}</b>`;
+  } else if (t === 'payment_stat') {
+    thead = `<tr><th>序号</th><th>费用月份</th><th>收费日期</th><th>租户名称</th><th>金额</th><th>收费方式</th><th>收费人</th></tr>`;
+    rows = r.rows.map((x,i)=>`<tr><td>${i+1}</td><td>${x.charge_month}</td><td>${x.payment_date}</td><td>${esc(x.tenant_name)}</td><td><b>${x.amount}</b></td><td>${esc(x.payment_method)}</td><td>${esc(x.payer||'')}</td></tr>`).join('');
+    $('#summary-box').innerHTML = `共 <b>${r.summary.count}</b> 笔　收费合计 <b>¥${r.summary.total.toFixed(2)}</b>`;
+    drawPayChart(r.by_method);
+    $('#chart-panel').style.display = 'block';
+  } else {
+    thead = `<tr><th>序号</th><th>结算月份</th><th>结算日期</th><th>上缴金额</th><th>出纳</th><th>备注</th></tr>`;
+    rows = r.rows.map((x,i)=>`<tr><td>${i+1}</td><td>${x.settle_month}</td><td>${x.settle_date}</td><td><b>${x.total_amount}</b></td><td>${esc(x.cashier)}</td><td>${esc(x.notes||'')}</td></tr>`).join('');
+    $('#summary-box').innerHTML = `共 <b>${r.summary.count}</b> 条　上缴合计 <b>¥${r.summary.total.toFixed(2)}</b>`;
+    $('#chart-panel').style.display = 'none';
+  }
+  if (t !== 'payment_stat') $('#chart-panel').style.display = 'none';
+  $('#tb thead').innerHTML = thead;
+  $('#tb tbody').innerHTML = rows || '<tr><td colspan="12" class="empty">暂无数据</td></tr>';
+  $('#count').textContent = `共 ${r.rows.length} 条`;
+}
+function drawPayChart(byMethod) {
+  const svg = $('#pay-chart'); svg.innerHTML = '';
+  const entries = Object.entries(byMethod);
+  if (!entries.length) { svg.innerHTML = '<text x="360" y="110" font-size="13" fill="#999" text-anchor="middle">暂无收费数据</text>'; return; }
+  const total = entries.reduce((s,[k,v])=>s+v,0);
+  const colors = ['#2563EB','#0EA5E9','#10B981','#F59E0B','#8B5CF6','#EC4899','#14B8A6','#F97316'];
+  let acc = 0, cx = 360, cy = 105, R = 85;
+  entries.forEach(([k,v],i)=>{
+    const frac = v/total;
+    const a0 = acc*2*Math.PI - Math.PI/2, a1 = (acc+frac)*2*Math.PI - Math.PI/2;
+    const large = frac > 0.5 ? 1 : 0;
+    const x0 = cx + R*Math.cos(a0), y0 = cy + R*Math.sin(a0);
+    const x1 = cx + R*Math.cos(a1), y1 = cy + R*Math.sin(a1);
+    svg.innerHTML += `<path d="M${cx},${cy} L${x0},${y0} A${R},${R} 0 ${large} 1 ${x1},${y1} Z" fill="${colors[i%colors.length]}"></path>`;
+    const mid = (a0+a1)/2;
+    const lx = cx + (R+18)*Math.cos(mid), ly = cy + (R+18)*Math.sin(mid);
+    svg.innerHTML += `<text x="${lx}" y="${ly+4}" font-size="11" fill="#333" text-anchor="middle">${esc(k)} ${(frac*100).toFixed(0)}%</text>`;
+    acc += frac;
+  });
+  svg.innerHTML += `<text x="${cx}" y="${cy+4}" font-size="12" fill="#666" text-anchor="middle">¥${total.toFixed(0)}</text>`;
+}
+function exportFile(fmt) {
+  const t = $('#f-type').value, month = $('#f-month').value, tid = $('#f-tenant').value;
+  window.location = `/api/reports/export?type=${t}&fmt=${fmt}&month=${month}&tenant_id=${tid}`;
+}
+loadTenants(); onTypeChange(); // 初次进入不自动加载明细，用户点击「查询」后才请求数据
+</script>
+{% endblock %}
