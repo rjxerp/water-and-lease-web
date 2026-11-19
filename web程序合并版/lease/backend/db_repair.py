@@ -24,7 +24,6 @@ import shutil
 import os
 import sqlite3
 import time
-import traceback
 
 from logger_module import (log_debug, log_error, log_info, log_warning)
 

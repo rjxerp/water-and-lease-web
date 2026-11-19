@@ -25,7 +25,6 @@
     tmp = copy_to_temp(src, "mycase.db")   # 拿到隔离副本
 """
 import os
-import shutil
 import sqlite3
 import tempfile
 

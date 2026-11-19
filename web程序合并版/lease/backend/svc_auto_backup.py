@@ -4,9 +4,7 @@
 调度时间戳记在标记文件里（运行态记录，不入库）。
 """
 import os
-import sqlite3
 import datetime
-import shutil
 import time
 
 from typing import List, Optional, Tuple
@@ -59,7 +57,6 @@ def _auto_backup_due(st: dict, last, now: datetime.datetime) -> bool:
 
 def auto_backup_worker():
     """后台自动备份线程：每 60 秒检查设置，到点调用 backup_database（main.py startup 启动）"""
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _AUTO_BACKUP_CHECK_INTERVAL, backup_database, get_auto_backup_settings
     while True:

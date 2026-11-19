@@ -174,7 +174,7 @@ App.barTopLabels = function (formatter, num) {
   };
 };
 
-// 折线数据点标签的避让决策（内部函数；backend/check_report_bar_labels.js 有等价实现，两处需同步）
+// 折线数据点标签的避让决策（内部函数；实现依据见下方「坐标系提醒」与「避让对象」注释）
 // 返回 "top"（点上方）/ "bottom"（点下方）/ "right"（点右侧），优先级：上 → 右 → 下
 //
 // 避让对象 = 柱顶标签带。柱标签在柱顶上方：外框底边距柱顶 offset5、字高约 14（含衬垫 4），

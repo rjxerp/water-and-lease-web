@@ -1,10 +1,6 @@
 """到期提醒生成与查询（从 services.py 拆出，2026-11-17）。
 """
-import os
-import sqlite3
 import datetime
-import shutil
-import time
 
 from typing import List, Optional, Tuple
 

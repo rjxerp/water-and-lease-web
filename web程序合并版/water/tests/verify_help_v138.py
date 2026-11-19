@@ -167,8 +167,12 @@ try:
 except Exception:
     pass
 ck("D1 water 版本号取自单一源（web_data.py 从 version.py 导入）",
-   _WD_IMPORTS_SOURCE and APP_VERSION == "v1.4.0",
+   _WD_IMPORTS_SOURCE and bool(re.match(r'^v\d+\.\d+\.\d+(-[A-Za-z0-9]+)?$', APP_VERSION or "")),
    "version.py=%s, web_data.py 引用单一源=%s" % (APP_VERSION, _WD_IMPORTS_SOURCE))
+# 2026-11-19 修正：原断言里还硬编码着某个具体版本号（v1.4.0），
+# 那是把「具体版本号」又抄了一遍 —— 版本一推进就恒假（同一类毛病复发）。
+# 真正该守的是「单一源不被破坏」：**不硬编码版本号**，只断言格式合法 + 引用关系成立。
+# 版本号本身是否与其他来源一致，由 _verify_delivery.py 的「版本一致性」组统一守。
 
 _lease_path = os.path.join(BASE, "lease", "backend", "version.py")
 _ns = {}

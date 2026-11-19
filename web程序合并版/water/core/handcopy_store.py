@@ -27,7 +27,6 @@
   - 共享可变状态（`DB_PATH` 等）**一律留在 web_data.py**，本模块只引用；
   - 本模块**不反向 import** web_data 的类属性，只在**文件末尾**绑定 `_wd`（防环状导入）。
 """
-import os
 
 METER_TYPES = ("水", "电")
 

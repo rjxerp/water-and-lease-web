@@ -15,10 +15,8 @@
 
 from db_money_layer import (MoneyCursor, _convert_write_params, _money_param_indices, _validate_write_params)
 
-import os
 import sqlite3
 import time
-import traceback
 
 from logger_module import (log_debug, log_error, log_info, log_warning)
 

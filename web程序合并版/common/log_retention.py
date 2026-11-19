@@ -24,7 +24,6 @@
 """
 import os
 import re
-import shutil
 import time
 
 # ===== 可调参数 =====

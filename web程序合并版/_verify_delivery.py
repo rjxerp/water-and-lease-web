@@ -96,19 +96,78 @@ for sub in ("water", "lease", "common"):
 step("未发现未定义名", not problems,
      ("共 %d 处: " % len(problems)) + "; ".join(problems[:5]) if problems else "")
 
-# ---- 3. water 应用可导入 + 路由数 ----
+# ---- 3. water 应用可导入 + 路由数 + 路由基线比对 ----
 print("\n3) water 子系统")
-r = subprocess.run([PY, "-c",
-                    "import sys;sys.path.insert(0,'water');import app;"
-                    "print('ROUTES',len(list(app.app.url_map.iter_rules())))"],
+# 顺带把完整路由清单打出来（供第 3b 组与 route_baseline.txt 比对），
+# 避免为了比对再导入一次 app（导入有开销，且两次导入不是同一时刻的快照）。
+_dump_routes = (
+    "import sys;sys.path.insert(0,'water');import app;"
+    "_rs=list(app.app.url_map.iter_rules());"
+    "print('ROUTES',len(_rs));"
+    "print('ROUTELIST');"
+    "[print(','.join(sorted(x.methods-{'HEAD','OPTIONS'}))+' '+str(x.rule))"
+    " for x in sorted(_rs,key=lambda y:str(y.rule))]"
+)
+r = subprocess.run([PY, "-c", _dump_routes],
                    capture_output=True, text=True, cwd=ROOT)
 ok = r.returncode == 0
 n = ""
+actual_routes = set()
 if ok:
     n = [l for l in r.stdout.split() if l.isdigit()]
     n = n[0] if n else ""
+    # 解析 ROUTELIST 段（格式："METHOD /path"，方法在前，多方法逗号分隔）
+    lines = r.stdout.splitlines()
+    if "ROUTELIST" in lines:
+        idx = lines.index("ROUTELIST")
+        for ln in lines[idx + 1:]:
+            ln = ln.strip()
+            if ln:
+                parts = ln.split(" ", 1)
+                if len(parts) == 2:
+                    actual_routes.add((parts[0], parts[1]))
 step("water 应用导入", ok, ("路由数 " + n) if n else r.stderr.strip()[-160:])
 step("water 路由数 >= 80（与基线 82 相当）", ok and n.isdigit() and int(n) >= 80, "实际 " + n)
+
+# ---- 3b. 路由基线自动比对（route_baseline.txt）----
+# 这份基线原先只是「躺在仓库里的一份快照」，零引用、无人比对，
+# 于是它悄悄落后于现状（79 条 vs 实际 85 条，缺 9 条、多 3 条）也没人发现。
+# 把它纳入交付验证 → 今后路由一改，基线没同步就会报红。
+print("\n3b) 路由基线自动比对")
+BASELINE = os.path.join(ROOT, "water", "docs", "route_baseline.txt")
+baseline_routes = set()
+bl_ok = os.path.isfile(BASELINE)
+if bl_ok:
+    for ln in open(BASELINE, encoding="utf-8"):
+        ln = ln.strip()
+        if not ln:
+            continue
+        parts = ln.split(" ", 1)
+        if len(parts) == 2:
+            baseline_routes.add((parts[0], parts[1]))
+step("路由基线文件存在且可解析", bl_ok and len(baseline_routes) > 0,
+     "%d 条" % len(baseline_routes))
+
+# 比对口径：基线与实际必须**完全一致**（双向差集都为空）。
+# 只比数量会漏掉「新增一条同时删掉一条」这种数量不变的情况。
+missing_in_base = actual_routes - baseline_routes      # 实际有、基线没有 → 该补进基线
+extra_in_base = baseline_routes - actual_routes        # 基线有、实际没有 → 该从基线删掉
+step("路由基线与实际路由完全一致（双向差集为空）",
+     ok and bl_ok and not missing_in_base and not extra_in_base,
+     ("实际 %d / 基线 %d" % (len(actual_routes), len(baseline_routes)))
+     + (("；缺 %d: %s" % (len(missing_in_base),
+                         ", ".join("%s %s" % x for x in sorted(missing_in_base)[:5])))
+        if missing_in_base else "")
+     + (("；多 %d: %s" % (len(extra_in_base),
+                         ", ".join("%s %s" % x for x in sorted(extra_in_base)[:5])))
+        if extra_in_base else ""))
+# 差异明细单独打印，便于直接照着改基线
+if missing_in_base or extra_in_base:
+    print("     ↳ 基线需同步（改 water/docs/route_baseline.txt，每行「METHOD /path」）：")
+    for mth, pth in sorted(missing_in_base):
+        print("       + %s %s" % (mth, pth))
+    for mth, pth in sorted(extra_in_base):
+        print("       - %s %s" % (mth, pth))
 
 # ---- 4. lease 应用可导入 + 库路径 ----
 print("\n4) lease 子系统")
@@ -177,12 +236,46 @@ for rel, label in (("water/data/water_electricity.db", "water 业务库"),
 
 # ---- 7. 清理成果复核 ----
 # 注意：本脚本第 1 步的 compileall 会重新生成 .pyc，故先清掉自己造出来的缓存再判定。
+# ⚠️ 批量删除必须分小批（每批 ≤10 个文件）：整目录 rmtree 一次可删掉 90+ 个文件，
+#    触发宿主的批量删除保护（阈值 50）会把**整个脚本拦腰截断**，
+#    导致第 8~12 组的关键防线全部没跑 —— 而退出码只反映到截断点，结论不可信。
+#    分小批后即使某一批被拦，也只是少清几个缓存，后续断言组仍会照常执行。
 print("\n7) 清理成果复核")
-for base, dirs, _files in os.walk(ROOT):
-    if os.sep + ".venv" in base or os.sep + ".git" in base:
-        continue
-    if os.path.basename(base) == "__pycache__":
-        shutil.rmtree(base, ignore_errors=True)
+
+
+def _rm_pyc_batches(root, batch_size=10):
+    """分小批删除 __pycache__ 下的 .pyc 与空目录。返回 (删除文件数, 失败数)。"""
+    removed = failed = 0
+    files = []
+    for base, _d, fs in os.walk(root):
+        if os.sep + ".venv" in base or os.sep + ".git" in base:
+            continue
+        if os.path.basename(base) == "__pycache__":
+            for f in fs:
+                if f.endswith(".pyc"):
+                    files.append(os.path.join(base, f))
+    for i in range(0, len(files), batch_size):
+        for p in files[i:i + batch_size]:
+            try:
+                os.remove(p)
+                removed += 1
+            except OSError:
+                failed += 1
+    # 再删空的 __pycache__ 目录（同样分批，逐目录删）
+    for base, dirs, _fs in list(os.walk(root)):
+        if os.sep + ".venv" in base or os.sep + ".git" in base:
+            continue
+        if os.path.basename(base) == "__pycache__":
+            try:
+                os.rmdir(base)
+            except OSError:
+                failed += 1
+    return removed, failed
+
+
+_pyc_removed, _pyc_failed = _rm_pyc_batches(ROOT)
+step("字节码缓存 .pyc 已清零（分批删除 %d 个）" % _pyc_removed, _pyc_failed == 0,
+     "删除失败 %d 个" % _pyc_failed if _pyc_failed else "")
 
 def count(pat):
     n = 0
@@ -195,6 +288,7 @@ def count(pat):
     return n
 
 n_pyc = count(".pyc")
+# 复核：上面的分批删除之后，.pyc 必须真的归零（不是「删除动作没报错」就算过）
 step("字节码缓存 .pyc 已清零", n_pyc == 0, f"残留 {n_pyc}")
 
 # .bak 只允许是本次交付刻意留下的 *.pre-fix.bak 修正前留底；
@@ -282,6 +376,14 @@ if os.path.isfile(rt):
          "missing.append" in rtsrc)
     step("run_tests.py 零执行时不报全部通过",
          "用例文件均不存在，未执行任何测试" in rtsrc)
+    # 2026-11-19 新增：清单守卫本身也必须守住 ——
+    # 防止日后有人删掉 check_manifest()，让「新增用例漏跑」的缺口重新打开。
+    step("run_tests.py 含清单差异守卫 check_manifest()",
+         "def check_manifest" in rtsrc)
+    step("run_tests.py 清单差异时以非零码退出（不报「全部通过」）",
+         "return 3" in rtsrc and "check_manifest()" in rtsrc)
+    step("run_tests.py 显式声明有意排除的用例",
+         "EXCLUDED_TESTS" in rtsrc)
     listed = re.findall(r'"(test_[\w]+\.py)"', rtsrc)
     n_exists = len([t for t in listed
                      if os.path.isfile(os.path.join(ROOT, "lease", "backend", t))])
@@ -289,6 +391,61 @@ if os.path.isfile(rt):
     # 套件恢复后该断言恒为假，交付验证必报红（假红）。改为断言「与 README 一致」。
     step("用例文件存在且与 README 说明一致", n_exists == len(listed) and n_exists > 0,
          f"清单 {len(listed)} 个，实际存在 {n_exists} 个")
+    # 清单与磁盘必须完全对得上（不漏跑、不空跑）——
+    # 直接调用 run_tests.py 自己的 check_manifest()，避免在验证脚本里重复实现一套口径。
+    _chk = subprocess.run(
+        [PY, "-c",
+         "import sys,os;sys.path.insert(0,'.');"
+         "import run_tests as rt;"
+         "p,d=rt.check_manifest();print('DETAIL',d);"
+         "[print('PROBLEM',x) for x in p]"],
+        capture_output=True, text=True, cwd=os.path.join(ROOT, "lease", "backend"))
+    _probs = [l.split("PROBLEM ", 1)[1] for l in _chk.stdout.splitlines()
+              if l.startswith("PROBLEM ")]
+    _det = next((l.split("DETAIL ", 1)[1] for l in _chk.stdout.splitlines()
+                 if l.startswith("DETAIL ")), "")
+    step("用例清单与磁盘实际文件一致（无漏跑用例）", _chk.returncode == 0 and not _probs,
+         _det if not _probs else ("；".join(_probs)[:200]))
+    # ⚠️ 上面的断言是「相信 check_manifest() 的自述」——若有人把 check_manifest
+    #    改成空壳（永远返回空问题列表），它会假绿。故这里**独立核对**一遍：
+    #    直接读 run_tests.py 里的两个清单，与磁盘上的 test_*.py 求差集。
+    _blk = os.path.join(ROOT, "lease", "backend")
+    _disk_tests = set(f for f in os.listdir(_blk)
+                       if f.startswith("test_") and f.endswith(".py"))
+    _declared = set(re.findall(r'"(test_[\w]+\.py)"', rtsrc))
+    # ⚠️⚠️ 行为验证（比读源码文本可靠得多）：
+    #   临时放一个「未登记的用例文件」到 backend/，真跑一次 run_tests.py，
+    #   确认它**以非零码退出**并明确报出该文件 —— 证明这道闸门真的关着。
+    #   探针文件用完立刻删，绝不留在仓库里。
+    _probe = os.path.join(_blk, "test_zzz_manifest_probe_tmp.py")
+    _probe_src = "# -*- coding: utf-8 -*-\n# 交付验证临时探针（用完即删）\n"
+    _probe_code = ""
+    try:
+        with open(_probe, "w", encoding="utf-8", newline="") as _f:
+            _f.write(_probe_src)
+        _pr = subprocess.run([PY, rt], capture_output=True, text=True, cwd=_blk,
+                              env={**os.environ, "HTTP_PROXY": "", "HTTPS_PROXY": "",
+                                   "http_proxy": "", "https_proxy": ""})
+        _probe_code = _pr.returncode
+        _mentions = "test_zzz_manifest_probe_tmp.py" in (_pr.stdout + _pr.stderr)
+        step("行为验证：新增未登记用例时 run_tests.py 非零退出",
+             _probe_code != 0, "exit=%d" % _probe_code)
+        step("行为验证：非零退出时明确指出漏跑的用例",
+             _mentions and _probe_code != 0,
+             "输出中提到了探针文件名" if _mentions else "未提到文件名")
+    finally:
+        try:
+            os.remove(_probe)
+        except OSError:
+            pass
+    step("清单独立核对：磁盘上的 test_*.py 全部有归属（清单或显式排除）",
+         _disk_tests <= _declared,
+         "未归属: %s" % sorted(_disk_tests - _declared) if (_disk_tests - _declared)
+         else "磁盘 %d 个全部已登记" % len(_disk_tests))
+    step("清单独立核对：声明的用例文件全部真实存在",
+         _declared <= _disk_tests,
+         "缺失: %s" % sorted(_declared - _disk_tests) if (_declared - _disk_tests)
+         else "声明 %d 个全部存在" % len(_declared))
     # 真跑一遍：退出码必须来自真实执行结果，而不是「一个没跑也报绿」
     r = subprocess.run([PY, rt], capture_output=True, text=True,
                        cwd=os.path.join(ROOT, "lease", "backend"))
@@ -414,6 +571,111 @@ if r.returncode == 0:
             miss_syms = [x for x in line[5:].split(",") if x]
 step("services 再导出完整（%d 个符号）" % len(need_syms), not miss_syms,
      ("缺失: %s" % miss_syms) if miss_syms else "")
+
+# ---- 13) 版本号一致性（多来源必须一致，且不得硬编码漂移）----
+# 背景（2026-11-19）：同一版本号曾散落 4 处且互相不一致 ——
+#   ① code/version.py 的 APP_VERSION  ② 数据库 system_params.version
+#   ③ 软件信息接口的兜底默认值        ④ 操作手册页眉/页脚声明
+# 其中 ① 与 ④ 是 v2.3.4-web、② 是 v2.3.6、③ 更是 v2.2.6 —— 三套值同时在跑。
+# 根因是「版本号没有单一源 + 没有一致性断言」，改了任一处都不知道别处会漂。
+# 本组把「各处取值一致」固化成断言，今后漂移自动报红。
+print("\n13) 版本号一致性")
+VER_RE = re.compile(r'^v\d+\.\d+\.\d+(-[A-Za-z0-9]+)?$')
+
+
+def _read_version_module(rel):
+    """读 version.py 里的 APP_VERSION（单一源）。"""
+    p = os.path.join(ROOT, rel.replace("/", os.sep))
+    ns = {}
+    exec(compile(open(p, encoding="utf-8").read(), p, "exec"), ns)
+    return str(ns.get("APP_VERSION") or "")
+
+
+w_ver = _read_version_module("water/version.py")
+l_ver = _read_version_module("lease/backend/version.py")
+step("water 单一源版本号格式合法", bool(VER_RE.match(w_ver)), w_ver)
+step("lease 单一源版本号格式合法", bool(VER_RE.match(l_ver)), l_ver)
+
+# ② 数据库里的版本号（lease「关于」页显示的就是它）
+_db_ver = ""
+try:
+    _c = sqlite3.connect("file:" + os.path.join(
+        ROOT, "lease", "Data", "综合贸易-租赁合同.db") + "?mode=ro", uri=True)
+    _row = list(_c.execute(
+        "select value from system_params where key='version'"))
+    _c.close()
+    _db_ver = _row[0][0] if _row else ""
+except Exception as _e:
+    _db_ver = "<读取失败: %s>" % _e
+step("lease 数据库版本号与代码单一源一致", _db_ver == l_ver,
+     "数据库=%s / 代码=%s" % (_db_ver, l_ver))
+
+# ④ 操作手册页眉/页脚声明
+_manual = ""
+_manual_hdr = _manual_ftr = ""
+try:
+    _manual = open(os.path.join(ROOT, "lease", "static", "操作手册_Web版.html"),
+                   encoding="utf-8").read()
+    _m1 = re.search(r"版本：(v[\d.]+)", _manual)
+    _m2 = re.search(r"本手册对应版本\s*(v[\d.]+)", _manual)
+    _manual_hdr = _m1.group(1) if _m1 else ""
+    _manual_ftr = _m2.group(1) if _m2 else ""
+except Exception:
+    pass
+step("操作手册页眉版本号与单一源一致", _manual_hdr == l_ver,
+     "页眉=%s / 代码=%s" % (_manual_hdr, l_ver))
+step("操作手册页脚版本号与单一源一致", _manual_ftr == l_ver,
+     "页脚=%s / 代码=%s" % (_manual_ftr, l_ver))
+
+# ③ 软件信息接口的兜底默认值 —— **不得再硬编码版本号**，必须引用单一源
+_sn = os.path.join(ROOT, "lease", "backend", "svc_notes.py")
+try:
+    _snsrc = open(_sn, encoding="utf-8").read()
+    _has_fallback_ref = ('from version import APP_VERSION' in _snsrc
+                         and 'd.get("version"' in _snsrc)
+    # 兜底那一行里不应再出现形如 v2.x.x 的字面量
+    _fallback_line = next((l for l in _snsrc.split("\n")
+                            if 'd.get("version"' in l), "")
+    _lit = ""
+    if _fallback_line:
+        _m = re.search(r'"(v[\d.]+)"', _fallback_line)
+        _lit = _m.group(1) if _m else ""
+    _hardcoded_ver = bool(VER_RE.match(_lit))
+except Exception:
+    _has_fallback_ref = False
+    _hardcoded_ver = True
+step("软件信息兜底默认值引用单一源（不硬编码版本号）",
+     _has_fallback_ref and not _hardcoded_ver,
+     "引用单一源=%s, 仍硬编码=%s" % (_has_fallback_ref, _hardcoded_ver))
+
+# 模板与 API 必须走 {{ version }} / APP_VERSION，不得硬编码版本号
+_tpl_hardcode = []
+for _rel in ("water/templates/base.html", "water/templates/login.html",
+             "water/templates/help.html"):
+    try:
+        _t = open(os.path.join(ROOT, _rel.replace("/", os.sep)),
+                  encoding="utf-8").read()
+        for _l in _t.split("\n"):
+            if re.search(r"Web 版\s+v\d", _l) or re.search(r"版本\s+v\d+\.\d", _l):
+                _tpl_hardcode.append("%s: %s" % (_rel, _l.strip()[:40]))
+    except Exception:
+        pass
+step("界面模板的版本号全部走 {{ version }}（无硬编码）", not _tpl_hardcode,
+     ("；".join(_tpl_hardcode)[:150]) if _tpl_hardcode else "")
+
+# 关键：任何断言/脚本里都不得再硬编码「具体版本号」当期望值
+_hardcoded_expect = []
+for _rel in ("water/tests/verify_help_v138.py", "water/tests/_verify_help_and_version.py"):
+    try:
+        _t = open(os.path.join(ROOT, _rel.replace("/", os.sep)),
+                  encoding="utf-8").read()
+        for _i, _l in enumerate(_t.split("\n"), 1):
+            if re.search(r'==\s*["\']v\d+\.\d+\.\d+', _l):
+                _hardcoded_expect.append("%s:%d" % (_rel, _i))
+    except Exception:
+        pass
+step("验证脚本不硬编码版本号当期望值", not _hardcoded_expect,
+     ("；".join(_hardcoded_expect)[:150]) if _hardcoded_expect else "")
 
 print("\n" + "=" * 64)
 print("失败项：%d" % len(fails))

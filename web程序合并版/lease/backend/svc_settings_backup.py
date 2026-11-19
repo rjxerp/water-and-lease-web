@@ -9,7 +9,6 @@ import os
 import sqlite3
 import datetime
 import shutil
-import time
 
 from typing import List, Optional, Tuple
 
@@ -154,24 +153,51 @@ def get_db_path() -> str:
 BACKUP_KEEP_COUNT = 30
 
 def _prune_old_backups(target_dir: str, keep: int = BACKUP_KEEP_COUNT) -> int:
-    """按文件名时间戳保留最新 keep 份 *_backup_*.db，返回删除数量（失败不阻塞备份）"""
+    """按文件名时间戳保留最新 keep 份 *_backup_*.db，返回删除数量（失败不阻塞备份）
+
+    连带清理 SQLite WAL 附属文件：备份库是 WAL 模式，会留下同名的
+    .db-shm / .db-wal。主库 .db 被删后若附属文件留着，就成了**永远不会被
+    清理的孤儿**（本函数只匹配 .db，附属文件不匹配），备份目录会持续膨胀。
+    """
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import BACKUP_KEEP_COUNT
     try:
         import re as _re2
-        files = [f for f in os.listdir(target_dir)
-                 if _re2.match(r".*_backup_\d{8}_\d{6}\.db$", f)]
-        if len(files) <= keep:
-            return 0
-        files.sort()  # 文件名含 YYYYMMDD_HHMMSS，字典序即时间序
+        _BACKUP_RE = r".*_backup_\d{8}_\d{6}\.db$"
+        all_names = os.listdir(target_dir)
+        files = [f for f in all_names if _re2.match(_BACKUP_RE, f)]
         removed = 0
-        for old in files[:-keep]:
+        if len(files) > keep:
+            files.sort()  # 文件名含 YYYYMMDD_HHMMSS，字典序即时间序
+            for old in files[:-keep]:
+                try:
+                    os.remove(os.path.join(target_dir, old))
+                    removed += 1
+                except OSError as e:
+                    # 删不掉会导致备份目录无限膨胀（达到上限后新备份可能被跳过）。
+                    log_warning(f"清理旧备份文件失败 {old}: {e}")
+                    continue
+                # 主库已删 —— 同名附属文件必须一起删，否则变成永远清不掉的孤儿
+                for _suffix in ("-shm", "-wal"):
+                    try:
+                        os.remove(os.path.join(target_dir, old + _suffix))
+                    except OSError:
+                        pass  # 附属文件不存在 / 被占用，不影响主流程
+        # 扫除孤儿附属文件：主库 .db 已不存在，附属文件却还在（历史遗留 / 上次清理遗漏）
+        # 附属名形如 "X.db-shm" / "X.db-wal" → 基名 "X"（去掉 ".db-shm" / ".db-wal" 共 7 字符）
+        _db_set = set(files)
+        for _name in all_names:
+            if not _name.endswith(("-shm", "-wal")):
+                continue
+            _base = _name[:-7] + ".db"          # "X.db-shm" → "X.db"
+            if _base in _db_set:
+                continue  # 主库还在，附属文件属于活备份，不能动
+            if not _re2.match(_BACKUP_RE, _base):
+                continue  # 不是备份文件（业务库等），一律不碰
             try:
-                os.remove(os.path.join(target_dir, old))
-                removed += 1
-            except OSError as e:
-                # 删不掉会导致备份目录无限膨胀（达到上限后新备份可能被跳过）。
-                log_warning(f"清理旧备份文件失败 {old}: {e}")
+                os.remove(os.path.join(target_dir, _name))
+            except OSError:
+                pass
         return removed
     except Exception:
         return 0

@@ -20,9 +20,7 @@
   - `_fast_db_path()` 在函数体内延迟 import db_utils（避免循环依赖）。
 """
 
-import os
 import re as _re
-import sqlite3
 import threading
 from logger_module import log_debug
 

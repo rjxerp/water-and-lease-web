@@ -199,7 +199,7 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
 <div class="cover">
   <img class="cover-logo" src="logo.png" alt="综合贸易 Logo">
   <h1>综合贸易 · 门面租赁管理系统<br>（Web 版）操作手册</h1>
-  <p class="ver">版本：v2.3.4-web（2026-10-15 修订） ｜ 适用单位：邵阳市综合贸易总公司 ｜ 所属程序：水电费 + 租赁合同合并版（租赁子系统，端口 8000）</p>
+  <p class="ver">版本：v2.3.6（2026-10-15 修订） ｜ 适用单位：邵阳市综合贸易总公司 ｜ 所属程序：水电费 + 租赁合同合并版（租赁子系统，端口 8000）</p>
 </div>
 
 
@@ -2293,6 +2293,19 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
   <thead><tr><th>版本</th><th>日期</th><th>变更内容</th></tr></thead>
   <tbody>
     <tr>
+      <td><strong>v2.3.6</strong></td>
+      <td>2026-10-15</td>
+      <td>
+        <strong>版本号来源统一</strong>（本次交付前审查发现并修正）：<br>
+        <ul>
+          <li>此前同一版本号散落 <strong>4 处且互不一致</strong> —— 代码单一源 <code>version.py</code>、数据库 <code>system_params.version</code>、软件信息接口的兜底默认值、操作手册页眉页脚声明；</li>
+          <li>现以 <strong><code>version.py</code> 的 <code>APP_VERSION</code> 为唯一权威源</strong>，数据库与文档均已对齐到 <code>v2.3.6</code>；</li>
+          <li>软件信息接口的<strong>兜底默认值不再硬编码版本号</strong>，改为引用单一源 —— 此前硬编码的 <code>v2.2.6</code> 在数据库缺少该键时会让界面显示一个远旧版本号；</li>
+          <li>交付自检新增「<strong>版本一致性</strong>」断言：代码 / 数据库 / 文档三处版本号不一致时自动报红，防止再次漂移。</li>
+        </ul>
+      </td>
+    </tr>
+    <tr>
       <td><strong>v2.3.4-web</strong></td>
       <td>2026-10-15</td>
       <td>
@@ -2470,7 +2483,7 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
 
 <p style="text-align:center;color:var(--muted);font-size:13px">
 邵阳市综合贸易总公司 · 商业房产（门面）租赁管理<br>
-本手册对应版本 v2.3.4-web　｜　最后更新：2026-10-15
+本手册对应版本 v2.3.6　｜　最后更新：2026-10-15
 </p>
 
 <p class="backtop"><a href="#" title="返回顶部">↑ 返回顶部</a></p>

@@ -22,6 +22,12 @@
   test_create_database_safety.py 创建数据库安全性回归（已存在拒绝覆盖 / 不再误报初始化失败，2026-09-18）
   test_renew_delete_reset.py   删除续签新合同 → 复位原合同续签状态回归（2026-09-17）
   test_security_hardening.py   安全加固回归：docs 关闭/CORS/安全头/权限矩阵/路径校验（2026-09-17）
+  test_jwt_and_attachment.py   JWT 攻击面 + 合同附件路径穿越回归（2026-11-19 纳入统一入口）
+
+清单守卫（2026-11-19 新增）：
+  跑用例前先比对「ALL_TESTS + EXCLUDED_TESTS」与「磁盘上实际的 test_*.py」，
+  有差异直接以退出码 3 结束 —— 清单不全时，「全部通过」不代表真的跑到了
+  该跑的用例（test_jwt_and_attachment.py 曾长期漏跑，是个真实的安全缺口）。
 """
 import os
 import shutil
@@ -144,7 +150,65 @@ ALL_TESTS = [
     "test_create_database_safety.py",
     "test_renew_delete_reset.py",
     "test_security_hardening.py",
+    # JWT 攻击面 + 合同附件路径穿越回归（2026-11-19 纳入）。
+    # 此前漏在清单外 → 统一回归跑不到，安全防线存在缺口；
+    # 依赖 httpx2（starlette TestClient），已实测可独立运行并全部通过。
+    "test_jwt_and_attachment.py",
 ]
+
+# 有意**排除**在 ALL_TESTS 之外的用例 —— 这不是遗漏，各自原因如下。
+# 写成机器可读的清单（而非注释），才能被 check_manifest() 断言守住：
+#   test_support.py            —— 公共工具模块（被其他用例 import），本身不是独立用例
+#   test_create_db_path_e2e.py —— 需要 8000 端口 lease 服务在线，否则只能 SKIP
+# （上述文件仍保留在仓库中，可按需单独运行）
+EXCLUDED_TESTS = {
+    "test_support.py": "公共工具模块，被其他用例 import，本身不是独立用例",
+    "test_create_db_path_e2e.py": "需要 8000 端口 lease 服务在线，否则只能 SKIP",
+}
+
+
+def check_manifest():
+    """校验「清单」与「仓库实际文件」是否一致，返回 (问题列表, 说明)。
+
+    为什么要有这道断言（2026-11-19 补）：
+      `test_jwt_and_attachment.py` 曾长期存在于仓库、依赖齐全、能独立跑通，
+      却不在这份清单里 —— 统一回归**根本不会执行它**，安全防线静默缺口。
+      根因是「清单」与「实际文件」之间没有任何校验：新增用例没人提醒，
+      删除用例也没人发现。
+
+    三类问题都要拦住：
+      1. 清单里有、磁盘上没有 → 跑起来会「跳过」，等于没测
+      2. 磁盘上有、清单里没有 → 漏跑（新用例默认不被执行）
+      3. 磁盘上有、但既不在清单也不在 EXCLUDED_TESTS → 漏跑且没说明原因
+    """
+    problems = []
+    on_disk = sorted(f for f in os.listdir(BASE)
+                     if f.startswith("test_") and f.endswith(".py"))
+    listed = set(ALL_TESTS)
+
+    # 1. 清单里有、磁盘上没有
+    for t in sorted(listed):
+        if not os.path.isfile(os.path.join(BASE, t)):
+            problems.append("清单中的 %s 在磁盘上不存在（会被跳过，等于没测）" % t)
+
+    # 2 & 3. 磁盘上有、清单里没有
+    for f in on_disk:
+        if f in listed:
+            continue
+        if f in EXCLUDED_TESTS:
+            continue
+        problems.append("磁盘上的 %s 不在 ALL_TESTS 也不在 EXCLUDED_TESTS —— "
+                        "统一回归不会执行它" % f)
+
+    # 4. EXCLUDED_TESTS 里的文件已不存在 → 排除理由失效，清单该清理
+    for f in sorted(EXCLUDED_TESTS):
+        if not os.path.isfile(os.path.join(BASE, f)):
+            problems.append("EXCLUDED_TESTS 中的 %s 已不存在，排除理由失效" % f)
+
+    detail = ("清单 %d 个 + 排除 %d 个 = 覆盖 %d 个，磁盘上共 %d 个 test_*.py"
+              % (len(listed), len(EXCLUDED_TESTS),
+                 len(listed) + len(EXCLUDED_TESTS), len(on_disk)))
+    return problems, detail
 
 
 def main():
@@ -154,9 +218,22 @@ def main():
     if not selected:
         print("没有匹配的测试用例。可用:", ", ".join(ALL_TESTS))
         return 2
+
+    # ---- 清单与仓库实际文件的差异断言（必须在跑用例之前）----
+    # 顺序原则：这是「前置条件检查」—— 清单本身有问题时，后面跑出来的
+    # 「全部通过」没有意义（可能根本没跑该跑的用例）。所以先查、先报。
     print("=" * 62)
-    print(f"统一测试入口：共 {len(selected)} 个用例，Python: {PYTHON}")
+    print("统一测试入口：共 %d 个用例，Python: %s" % (len(selected), PYTHON))
     print("=" * 62)
+    _problems, _detail = check_manifest()
+    if _problems:
+        print("\n❌ 用例清单与仓库实际文件不一致：")
+        for _p in _problems:
+            print("   - " + _p)
+        print("   （先修清单再跑 —— 清单不全时，下面的「通过」不能代表全部覆盖）")
+        return 3
+    print("✅ 用例清单完整：" + _detail)
+
     failed = []
     missing = []
     for t in selected:

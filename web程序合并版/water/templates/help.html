@@ -907,7 +907,7 @@
 })();
 
 // 「关于本系统」实时加载（保留既有动态能力）
-// 离线快照（water/tests/_make_help_preview.py）会注入 window.__ABOUT__：此时直接用注入数据渲染，
+// 若页面被注入 window.__ABOUT__（离线快照模式），此时直接用注入数据渲染，
 // 不再请求 /api/about —— 否则 file:// 下这一次请求必然失败，既弹「网络错误」提示，
 // 又会和注入数据的渲染抢同一块 DOM（谁后到谁覆盖，表现为「刚显示就变成暂无系统信息」）。
 let aboutLoaded = false;
@@ -959,7 +959,7 @@ function renderAbout(r, box) {
     '<div class="row' + (WIDE[k] ? ' span2' : '') + '"><span class="k">' + esc(k) + '</span><span class="v ' + (k === '数据库文件' ? 'mono' : '') + '">' + esc(String(v)) + '</span></div>'
   ).join('') + '</div>';
 }
-// 等 DOM 就绪再初始化：注入脚本（离线快照）必须在 loadAbout 之前先设好 window.__ABOUT__
+// 等 DOM 就绪再初始化：若存在注入脚本（离线快照模式），必须在 loadAbout 之前先设好 window.__ABOUT__
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', function () { loadAbout(); });
 } else {

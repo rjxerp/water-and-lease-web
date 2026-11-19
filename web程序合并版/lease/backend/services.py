@@ -5,8 +5,6 @@
 所有金额参数/返回均为「元」（execute_query 自动 元↔分 转换，迁移库生效）。
 """
 import os
-import time
-import shutil
 import sqlite3
 import datetime
 from typing import Optional, List, Tuple

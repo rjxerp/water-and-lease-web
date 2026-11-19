@@ -12,10 +12,7 @@
   - 方法体**原样搬运**，不改逻辑 —— 本次只做位置变更。
 """
 
-import os
-import sqlite3
 import time
-import traceback
 
 from logger_module import (log_debug, log_error, log_info, log_warning)
 

@@ -1,10 +1,5 @@
 """便签与软件信息（从 services.py 拆出，2026-11-17）。
 """
-import os
-import sqlite3
-import datetime
-import shutil
-import time
 
 from typing import List, Optional, Tuple
 
@@ -13,7 +8,6 @@ from logger_module import log_error, log_info, log_warning, log_debug
 
 # ================================================================ 笔记
 def list_notes() -> List[dict]:
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _rows
     conn = None
@@ -46,7 +40,6 @@ def get_note(note_id: int) -> Optional[dict]:
             DatabaseUtils.close_connection(conn)
 
 def save_note(note_id: Optional[int], note_name: str, content: str, username: str) -> Tuple[bool, str, Optional[int]]:
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _log_op, _now_str
     note_name = (note_name or "").strip()
@@ -90,7 +83,6 @@ def save_note(note_id: Optional[int], note_name: str, content: str, username: st
 
 def delete_note(note_id: int, username: str) -> Tuple[bool, str]:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _log_op
     conn = None
     try:
@@ -110,8 +102,11 @@ def delete_note(note_id: int, username: str) -> Tuple[bool, str]:
 # ================================================================ 系统设置
 def get_software_info() -> dict:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _rows
+    # 版本号兜底值取自**单一源** version.py，不再硬编码字符串 ——
+    # 2026-11-19 修正：此处原硬编码 "v2.2.6"，而单一源已是 v2.3.6，
+    # 数据库一旦缺 version 键，界面就会退回一个远旧版本号（老毛病）。
+    from version import APP_VERSION as _APP_VERSION
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -123,7 +118,7 @@ def get_software_info() -> dict:
         return {
             "brand": d.get("brand", "综合贸易"),
             "software_name": d.get("software_name", "门面租赁管理系统"),
-            "version": d.get("version", "v2.2.6"),
+            "version": d.get("version", _APP_VERSION),
             "dev_time": d.get("dev_time", "2026-08-12 11:46"),
         }
     finally:
@@ -131,7 +126,6 @@ def get_software_info() -> dict:
             DatabaseUtils.close_connection(conn)
 
 def save_software_info(info: dict, username: str) -> Tuple[bool, str]:
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _log_op
     conn = None

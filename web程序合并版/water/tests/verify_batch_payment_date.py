@@ -12,7 +12,6 @@
   5) arrears 页面能正常渲染出「收费日期」弹窗。
 """
 import os
-import shutil
 import sqlite3
 import sys
 

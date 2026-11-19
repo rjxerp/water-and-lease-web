@@ -1,10 +1,7 @@
 """运行期日志与操作日志（从 services.py 拆出，2026-11-17）。
 """
 import os
-import sqlite3
 import datetime
-import shutil
-import time
 
 from typing import List, Optional, Tuple
 
@@ -13,7 +10,6 @@ from logger_module import log_error, log_info, log_warning, log_debug
 
 def get_runtime_logs(lines: int = 200) -> dict:
     """读取最近运行日志"""
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import ConfigManager
     try:
@@ -34,7 +30,6 @@ def get_runtime_logs(lines: int = 200) -> dict:
 
 def _runtime_log_file() -> str:
     """定位当前运行日志文件（logs/app_YYYYMM.log）"""
-    # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import ConfigManager
     log_cfg = ConfigManager.get_logging_config()

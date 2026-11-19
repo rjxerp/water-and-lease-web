@@ -2,11 +2,6 @@
 
 房屋 / 租户 / 房东 / 物业费 / 房屋类型 —— 基础档案的增删改查。
 """
-import os
-import sqlite3
-import datetime
-import shutil
-import time
 
 from typing import List, Optional, Tuple
 

@@ -9,8 +9,6 @@ integrity_check 通过），**不得**只判 os.path.exists —— 否则切到�
 import os
 import sqlite3
 import datetime
-import shutil
-import time
 
 from typing import List, Optional, Tuple
 
