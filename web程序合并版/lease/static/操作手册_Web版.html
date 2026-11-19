@@ -293,7 +293,7 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
     <tr><td>合同管理</td><td>导航「合同管理」</td><td>合同台账的增删改查、附件、续签、中止、导入导出</td><td>contracts</td></tr>
     <tr><td>租金管理</td><td>导航「租金管理」</td><td>逐笔登记收款（按钮「+ 添加租金记录」），自动计算所属期间与结清状态</td><td>rent_records</td></tr>
     <tr><td>租金调整</td><td>导航「租金调整」</td><td>租期内调价的申请、审批、作废与分段落地</td><td>rent_adjustments</td></tr>
-    <tr><td>报表统计</td><td>导航「报表统计」</td><td>按日期区间生成三类统计报表并导出</td><td>跨表查询</td></tr>
+    <tr><td>报表统计</td><td>导航「报表统计」</td><td>按日期区间生成四类统计报表并导出</td><td>跨表查询</td></tr>
     <tr><td>基础资料</td><td>导航「基础资料」</td><td>维护房屋、承租人、出租人、水电费标准四类主数据</td><td>houses / tenants / landlords / utility_fee</td></tr>
     <tr><td>系统设置</td><td>导航「系统设置」</td><td>用户、备份恢复、初始化、提醒、自动备份、软件信息、日志</td><td>users / 配置文件</td></tr>
     <tr><td>笔记</td><td>导航「笔记」</td><td>随手记录交接事项、催缴记录，可导出 txt</td><td>notes</td></tr>
@@ -377,7 +377,7 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
     <tr><td>应收租金</td><td><strong>应收 = 合同总租 − 已收</strong>。已收随租金管理模块逐笔登记累加。</td></tr>
     <tr><td>收款情况</td><td><strong>三态</strong>（2026-09-14 起）：<strong>未结清</strong>（已收=0）、<strong>部分收款</strong>（0 &lt; 已收 &lt; 应收）、<strong>已结清</strong>（已收 ≥ 应收，0.5 元内尾差视为结清）。按「累计已收 vs 合同应收总租」自动判定，合同表与其名下收款记录始终同步一致。</td></tr>
     <tr><td>合同状态</td><td>执行中 / 已完成 / 已中止 / 已逾期。到期或逾期由系统自动更新（也可在合同列表触发）。</td></tr>
-    <tr><td>合同期限</td><td>选择 1 / 2 / 3 年后，<strong>截止日期 = 开始日期 + N 年 − 1 天</strong>，系统自动计算。</td></tr>
+    <tr><td>合同期限</td><td>下拉共 15 项：原有 <strong>1 / 2 / 3 年</strong>在上，其后按序为 <strong>1 月 ~ 12 月</strong>。选择后<strong>截止日期 = 开始日期 + N 年/月 − 1 天</strong>（月期自动钳到目标月最后一天），系统自动计算。</td></tr>
     <tr><td>已结清锁定</td><td>收款情况为「已结清」的合同，编辑时<strong>全部字段只读</strong>；如需修改，须先勾选「中止」解锁。</td></tr>
     <tr><td>续签</td><td>续签会把原合同置为「已完成 + 已续签」，并以原合同数据<strong>预填一份新合同</strong>（日期、附件、<strong>收款情况</strong>均不沿用——新合同收款情况固定重置为「未结清」且只读）。<strong>删除续签产生的新合同</strong>时，系统会在同一事务内自动把原合同复位为「未续签」，原合同随即重新回到「待续签（空置）」列表、可再次续签。</td></tr>
     <tr><td>租金调整</td><td>仅「执行中 / 已逾期」合同可发起；同一合同<strong>只允许一笔在途申请</strong>；两次调整间隔需 ≥ 12 个月；生效日期自动对齐起租日的「日」。</td></tr>
@@ -824,7 +824,7 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
     <li><strong>房屋编号</strong>：从下拉选择。选中后<strong>自动带出</strong>房屋类型、房屋位置、房屋面积，以及该房屋类型在水电费标准里设定的水费、电费。</li>
     <li><strong>出租方</strong>：从下拉选择。选中后<strong>自动带出</strong>法定代表人、分管负责人、联系电话（下拉默认选中「设为默认」的那家）。</li>
     <li><strong>承租方 / 承租人</strong>：选择承租方后自动带出承租人、身份证号、联系电话。</li>
-    <li><strong>租赁期限</strong>：选择 1 / 2 / 3 年，系统自动算出截止日期（= 开始日 + N 年 − 1 天）；也可手工修改起止日期。</li>
+    <li><strong>租赁期限</strong>：下拉依次为 <strong>1 / 2 / 3 年</strong>、<strong>1 月 ~ 12 月</strong>（共 15 项）。年期截止日 = 开始日 + N 年 − 1 天，月期 = 开始日 + N 月 − 1 天（月末自动钳制）；也可手工修改起止日期。</li>
     <li><strong>付款方式</strong>：下拉只有三个值 —— <code>年</code> / <code>季</code> / <code>月</code>，界面显示为「年」「季」「月」。<strong>注意：下拉里没有「年付 / 季付 / 月付 / 半年付 / 一次性」这些写法</strong>（旧版本有过，现已收敛为单字）；若库里存有历史值，编辑时会原值兜底显示，不会报错。</li>
     <li><strong>月租金额</strong>：输入后，<strong>季度租金（自动）= 月租 × 3、年度租金（自动）= 月租 × 12</strong>自动算出（均为四舍五入取整），这两格是<strong>只读的</strong>，需要改请直接改月租。</li>
     <li><strong>押金</strong>：按合同填写。</li>
@@ -1356,7 +1356,7 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
 <p class="backtop"><a href="#" title="返回顶部">↑ 返回顶部</a></p>
 
 <h2 id="c7">第 7 章　报表统计</h2>
-<p>报表模块提供三类按<strong>日期区间</strong>统计的报表，均可导出 Excel / PDF。</p>
+<p>报表模块提供四类按<strong>日期区间</strong>统计的报表，均可导出 Excel / PDF。其中<strong>押金报表</strong>按房屋维度展示：柱状图与明细表<strong>口径一致</strong>，都只统计<strong>状态为「执行中」</strong>且房屋类型<strong>非「招待所」</strong>的房屋押金（横轴为房屋编号）。</p>
 
 <h3 id="s7-1">7.1 合同统计报表</h3>
 
@@ -1443,7 +1443,39 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
   <div class="warn">已被排除的情况：合同状态不是「执行中」（如已中止、已完成、草稿、已终止）的合同及其收款记录<strong>不参与统计</strong>；区间内没有收款记录的合同只计入「合同份数」，不计入金额。</div>
 </div>
 
-<h3 id="s7-4">7.4 导出报表</h3>
+<h3 id="s7-4d">7.4 押金报表</h3>
+
+<div class="task">
+  <div class="task-hd"><span class="task-no">任务 7-4</span>按房屋维度查看押金分布与明细</div>
+  <table>
+    <tr><td>使用场景</td><td>在租房屋的押金准备金测算；核对哪些房屋交了押金、押金多少</td></tr>
+    <tr><td>所需权限</td><td><span class="badge b-all">所有人</span></td></tr>
+    <tr><td>操作入口</td><td>导航「报表统计」</td></tr>
+    <tr><td>影响数据</td><td>只读</td></tr>
+  </table>
+  <p class="lbl">操作步骤</p>
+  <ol>
+    <li>「报表类型」选「押金报表」。</li>
+    <li>设置「开始日期」「结束日期」（<strong>按签约日期过滤</strong>，默认为最近一年 ~ 今天）。</li>
+    <li>点「生成报表」。页面布局与「租金收入报表」一致：<strong>上方柱状图</strong>、<strong>下方明细表</strong>。</li>
+  </ol>
+  <p class="lbl">预期结果</p>
+  <p><strong>柱状图</strong>：横轴为<strong>房屋编号</strong>，柱高为该房屋的押金合计，<strong>柱顶直接标注金额</strong>。<br>
+     <strong>明细表</strong>：序号、房屋编号、房屋类型、租户名称、押金金额；与柱状图<strong>同口径</strong>，只列状态「执行中」且房屋类型非「招待所」的合同。<br>
+     <strong>明细表上方</strong>有一行统计说明：<code>说明：租户共：xx户，押金总额：#,###.00元</code>，<strong>随每次查询结果同步刷新</strong>（租户数按「租户名称」去重，同一租户多份合同只计 1 户）。</p>
+  <div class="tip">
+    <b>口径说明（务必看清）：</b>
+    <ul>
+      <li><b>柱状图与明细表口径一致</b>：只统计合同状态为<strong>「执行中」</strong>、且房屋类型<strong>不是「招待所」</strong>的房屋押金 —— 即当前在租、且属可收押金的经营用房；<strong>已完成、已中止、招待所的合同一律不出现</strong>。</li>
+      <li><b>可逐行对账</b>：明细表逐份合同一行，柱状图按房屋编号汇总；同一房屋编号有多份合同时合并为一根柱，柱值 = 该房屋各行押金之和。</li>
+      <li><b>房屋类型</b>取「基础资料 → 房屋」登记的类型（与合同管理页一致），不取合同表里的冗余字段（该字段多为空，用它判断「招待所」会失效）。</li>
+      <li><b>金额单位</b>：元，页面明细与柱顶标签按千分位、两位小数展示；导出 Excel 时押金金额列套 <code>#,##0.00</code> 金额格式，PDF 为普通表格。</li>
+      <li>导出文件名形如 <code>押金_20261116_153000.xlsx</code> / <code>.pdf</code>，导出的是<strong>当前报表类型 + 当前日期区间</strong>的结果。</li>
+    </ul>
+  </div>
+</div>
+
+<h3 id="s7-4">7.5 导出报表</h3>
 <p>生成报表后点「导出 Excel」或「导出 PDF」，导出的是<strong>当前报表类型 + 当前日期区间</strong>的结果，文件名形如 <code>合同统计_20260911_153000.xlsx</code>。</p>
 
 <div class="tip">
@@ -2050,7 +2082,7 @@ mark.mb-mark.on{background:#FF9800;color:#fff}
 <ol>
   <li><strong>基础资料 → 房屋资料</strong>：确认该门面已建档（编号、类型、位置、面积）。没有就先添加（任务 8-1）。</li>
   <li><strong>基础资料 → 承租人资料</strong>：确认承租方与承租人已建档（任务 8-2）。</li>
-  <li><strong>合同管理 → + 添加合同</strong>：选房屋 → 选出租方 → 选承租方 → 设租期（1/2/3 年）→ 选付款方式 → 填月租（季/年租自动算）→ 填押金（任务 4-2）。</li>
+  <li><strong>合同管理 → + 添加合同</strong>：选房屋 → 选出租方 → 选承租方 → 设租期（1/2/3 年或 1～12 月）→ 选付款方式 → 填月租（季/年租自动算）→ 填押金（任务 4-2）。</li>
   <li><strong>上传附件</strong>：把盖章合同扫描件、承租方身份证照片上传（任务 4-4）。</li>
   <li><strong>租金管理 → + 添加租金记录</strong>：登记首期收款，核对自动带出的所属期间（任务 5-2）。</li>
   <li><strong>归档</strong>：导出合同台账 PDF 打印存档；在「笔记」里记一条签约备忘。</li>

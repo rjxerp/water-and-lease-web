@@ -1,0 +1,154 @@
+# 水电费 + 租赁合同 · 合并版程序
+
+两套独立业务系统合并为**一个程序、一个入口**：双击 `start.bat` 弹出中文菜单（[1]水电费 [2]租赁合同 [3]全部启动 [4]生产模式启动 [0]退出），或直接执行 `python run.py` 同时运行两套服务，`Ctrl+C` 一键全部停止。全部功能与单独部署时完全一致。
+
+> 本目录由「web程序合并-完整版」进一步合并生成；原始项目与完整版目录均未修改。
+> 合并后的目录结构与两子系统职责边界见下方「目录结构」「执行顺序与调用关系」两节。
+
+## 子系统清单
+
+| 子系统 | 目录 | 技术栈 | 默认地址 | 默认账号 |
+|---|---|---|---|---|
+| 水电费管理系统 | `water/` | Flask 2 + SQLite | http://127.0.0.1:8088 | admin / admin |
+| 租赁合同管理系统 | `lease/` | FastAPI + uvicorn + SQLite（JWT） | http://127.0.0.1:8000 | admin（密码以库内为准） |
+
+两子系统**业务互不调用、端口独立、数据库各自独立**，属于并列服务；统一入口只负责"编排"（依赖自检、端口预检、按序拉起、就绪探测、优雅停止），不介入业务逻辑。
+
+## 快速启动
+
+```bat
+start.bat                          :: 双击即用：中文菜单选系统启动（命令可改，见脚本顶部配置区）；Ctrl+C 停止
+python run.py                      :: 等价命令行形式（跳过菜单，直接启动全部）
+python run.py --only water         :: 只启动水电费子系统
+python run.py --only lease         :: 只启动租赁合同子系统
+python run.py --water-port 8088 --lease-port 8000
+python run.py --host 0.0.0.0       :: 对局域网开放（默认仅本机）
+python run.py --check              :: 仅自检（依赖/配置/数据库/端口），不启动
+python run.py --prod               :: 生产模式：水电费子系统改用 waitress 多线程服务器（适配多人同时使用）
+python run.py --prod --threads 16  :: 生产模式并指定并发线程数（默认 8）
+stop.bat                           :: 强制释放 8088 与 8000 端口（处理残留进程）
+```
+
+Linux/云端：`sh run_cloud.sh`（绑 0.0.0.0，端口可用 `PORT_ARGS="--water-port .. --lease-port .."` 覆盖）；生产模式用 `PROD=1 sh run_cloud.sh`（并发线程数可用 `THREADS=16` 覆盖）。
+
+生产模式 + HTTPS 反向代理部署时，按需额外设置环境变量：`TRUST_PROXY=1`（来源校验与客户端 IP 采信代理转发的信息）、`SESSION_COOKIE_SECURE=1`（会话 Cookie 仅经 HTTPS 传输）、`HSTS_MAX_AGE=31536000`（下发 HSTS 强制 HTTPS，需先确认整站都能用 HTTPS 访问）。三者均不设置时，行为与默认启动方式完全一致。
+
+依赖只需一份 `requirements.txt`（两组子系统的并集）；缺依赖时 `run.py` 会用腾讯镜像自动安装。
+
+## 目录结构
+
+```text
+web程序合并版/
+├── run.py                统一入口：参数处理 + 进程编排 + 就绪探测 + 优雅停止
+├── common/               公共库（probes.py 探测 / log_retention.py 日志保留策略）
+├── start.bat / stop.bat  统一启停脚本（Windows 双击用）
+├── run_cloud.sh          Linux/云端启动
+├── requirements.txt      合并后的统一依赖清单
+├── logs/                 run.py 自身的编排日志（按天分文件，保留 30 天）
+├── water/                水电费子系统（Flask；结构同完整版，自含 data/config/docs/exports/backups/logs）
+└── lease/                租赁合同子系统（FastAPI；backend/ + static/ + Data/ + config.json 自包含）
+```
+
+### lease/backend 的模块划分（2026-11-17 起）
+
+两个历史大文件已按职责拆分，**外部调用路径完全不变**
+（`DatabaseUtils.xxx` 与 `services.xxx` 照旧可用）：
+
+| 原文件 | 拆分后 | 承载职责 |
+|---|---|---|
+| `db_utils.py`（4737 → 2510 行） | `db_money_layer.py` | 金额/日期换算层（`MoneyCursor`、分↔元） |
+| | `db_query.py` | `execute_query` / `execute_batch` |
+| | `db_repair.py` | 库状态三态判定 + 修复熔断 |
+| | `db_transactions.py` | 事务 begin/commit/rollback |
+| | `db_schema.py` | 缺列补齐 + 索引补齐 + 关键表校验 |
+| | `db_money_migration.py` | 金额迁移标记管理 |
+| | `db_file_ops.py` | 文件占用检测 + 安全删除 |
+| `services.py`（3191 → 787 行） | `svc_contracts.py` / `svc_rents.py` | 合同、租金业务 |
+| | `svc_master_data.py` | 房屋/租户/房东/物业费 |
+| | `svc_db_switch.py` | 选库/切库/建库 |
+| | `svc_settings_backup.py` | 设置、备份与恢复 |
+| | `svc_schedule.py` / `svc_reminders.py` | 租金计划表、到期提醒 |
+| | `svc_notes.py` / `svc_runtime_log.py` / `svc_auto_backup.py` | 便签、日志、自动备份 |
+
+> ⚠️ 改动这两个目录下的模块后，**必须跑** `lease/backend/run_tests.py`（15 个用例）
+> 与 `_verify_delivery.py`（含未定义名 AST 扫描）。
+> 新模块之间**不得**在模块级互相 import —— 跨模块依赖一律用**函数体内延迟 import**
+> （`from services import _log_op`），否则会成环。
+
+## 日志保留策略
+
+| 日志 | 位置 | 策略 |
+|---|---|---|
+| lease 业务日志 | `lease/logs/app_YYYYMM.log` | 按月分文件，保留 **6 个月**；目录总量上限 **50 MB**（超出按 mtime 从旧到新删，永远保留最新一份）。**目录位置固定**（2026-11-17 起不再随启动目录漂移） |
+| water 控制台日志 | `water/logs/server.log` | 单文件追加写，超过 **5 MB** 自动归档为 `server.log.1` |
+| 编排日志 | `logs/run_YYYYMMDD.log` | 每天一个文件，保留 **30 天**（启动时清理） |
+| 死日志 | `logs/` 下的 `_launch_stdout.*` | 早期启动器遗留，已无写入方，**启动时一次性清理**（现已删除） |
+
+统一实现在 `common/log_retention.py`。所有清理都在**启动时**执行，
+删不掉不报错（文件可能被占用），只统计不影响启动。
+
+## 执行顺序与调用关系
+
+```text
+start.bat / run.py
+   ├─ ① 依赖自检（缺→自动安装）
+   ├─ ② 端口预检（已有健康实例→跳过并复用；被占→报错提示 stop.bat）
+   ├─ ③ 数据库预检（water/data/... 与 lease/Data/... 可写性）
+   ├─ ④ 先拉起 lease（FastAPI startup 事件含建库自愈，耗时较长，放后台先行）
+   ├─ ⑤ 再拉起 water（Flask 初始化快）
+   ├─ ⑥ 就绪探测（lease: /api/health；water: /login），可 --open 打开浏览器
+   └─ ⑦ 主循环监督子进程存活；Ctrl+C 时逆序优雅终止（terminate → 5s → kill）
+```
+
+两子系统运行时**零相互调用**：water 的 Flask 进程与 lease 的 uvicorn 进程各自独立监听、独立读写各自的 SQLite 库、独立写各自的日志（`water/logs/`、`lease/logs/`），run.py 仅做进程级编排与状态汇总（`logs/run_YYYYMMDD.log`）。
+
+## 交付自检
+
+### 1. 启动自检（日常使用）
+
+```bat
+python run.py --check     :: 依赖/配置/数据库/端口自检，不启动服务
+```
+
+### 2. 交付验证脚本（约 40 项断言，约 20 秒）
+
+```bat
+.venv\Scripts\python.exe _verify_delivery.py
+```
+
+覆盖 10 组：语法编译、未定义名 AST 扫描、两子系统路由数、**数据库路径同源**、
+业务库完整性、清理成果复核、关键文件留存、文档一致性、测试入口防假绿。任一失败以非零码退出，可接提交前检查。
+
+其中「库路径同源」是本项目的重点防线：`run.py` 的 `LEASE_DB` 常量、
+`lease/config.json` 的 `database_path`、以及磁盘上真实存在的库文件**三者必须一致**。
+历史上曾两次出现「自检显示正常但服务连错库」，该断言就是为此设立。
+
+> **变更库名或迁移目录后，请先跑一次本脚本。**
+
+### 3. 回归测试套件
+
+✅ **回归测试套件当前可用**，共两类：
+
+| 位置 | 内容 | 入口 |
+|---|---|---|
+| `lease/backend/test_*.py` | 18 个 Python 用例 + 2 个 Node E2E 脚本 | `lease/backend/run_tests.py` |
+| `water/tests/verify_*.py` | 14 个独立校验脚本 | 逐个 `python water/tests/verify_xxx.py` |
+
+跑 lease 全量回归（每个用例独立子进程、只读或副本隔离、**不打线上库**）：
+
+```bat
+.venv\Scripts\python.exe lease\backend\run_tests.py
+```
+
+当前实测结果：**15/15 全部通过**，退出码 0。
+
+> 「防假绿」机制仍然生效：用例文件缺失时会被单独计数，
+> 一个用例都没真正跑过时如实报告 `0/N —— 用例文件均不存在，未执行任何测试` 并以退出码 2 结束，
+> 绝不会报「全部通过 🎉」。
+
+用例约定：
+
+- 每个用例以独立子进程运行；数据一律走**副本**，直接操作线上库属红线；
+- JWT 用例依赖 `httpx2`；建库路径用例需要 8000 端口服务在线（未启动时自动 SKIP）；
+- 用例会在 `lease/backend/_*_test/` 下建临时目录，正常结束自动清理，
+  中途中断会残留 —— 属可再生产物，交付前清掉即可。

@@ -319,9 +319,9 @@ def api_restore():
 def api_backup_delete():
     d = json_or_form()
     name = d.get("name", "")
-    ok, msg = wd.delete_backup(name)
-    if ok:
-        wd.log_operation(current_username(), "删除备份", f"删除备份文件: {name}")
+    # 审计日志已下沉到 wd.delete_backup（数据层）—— 任何调用方都留痕，
+    # 不只是走 API 的那条路径。此处不再重复写，避免一条操作出现两条日志。
+    ok, msg = wd.delete_backup(name, username=current_username())
     return jsonify({"ok": ok, "msg": msg or "备份已删除"})
 
 

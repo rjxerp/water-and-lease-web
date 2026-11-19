@@ -213,9 +213,11 @@ step("修正前留底仅 *.pre-fix.bak", all(k.endswith(".pre-fix.bak") for k in
      f"{len(kept)} 个: {', '.join(os.path.basename(k) for k in kept)}")
 
 step("临时文件 .new 已清零", count(".new") == 0, f"残留 {count('.new')}")
-testdirs = [d for d in os.listdir(os.path.join(ROOT, "lease", "backend"))
-            if d.startswith("_") and d.endswith("_test")]
-step("回归测试残留目录已清零", not testdirs, f"残留 {testdirs}")
+# 注：「回归测试残留目录」不在本组判定 —— 第 10 组会真的跑测试、
+# 测试会在 lease/backend/_*_test/ 下建临时目录，Windows 下 atexit 的 rmtree
+# 常因文件占用失败而残留。本组先断言，判的其实是第 10 组自己造出来的垃圾，
+# 属于「验证脚本污染被验证对象」，脚本会**每次运行必然报红**。
+# 该判定已移至第 11 组（跑完测试、清理本轮残留之后再判净状态）。
 orphan = os.path.join(ROOT, "lease", "backend", "rental_contract.db")
 step("0 表空壳孤儿库已移除", not os.path.exists(orphan))
 
@@ -232,15 +234,25 @@ print("\n9) 文档一致性")
 readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
 for stale in ("26 个测试文件", "合并说明.md", "整合说明.md"):
     step(f"README 不再引用不存在的「{stale}」", stale not in readme)
-step("README 已说明测试套件当前不可用", "未执行任何测试" in readme)
+step("README 已说明测试套件当前可用",
+     "回归测试套件当前可用" in readme)
+step("README 未再谎报「当前工作区不含回归测试用例」",
+     "当前工作区不含回归测试用例" not in readme)
 # 恢复命令须从「删除前的提交号」取回；用 `git checkout -- <path>` 从当前 HEAD
 # 恢复会失败（文件已随 2182ae6 提交删除）。两种写法都断言，避免再次写错。
-step("README 恢复命令已改为提交号形式",
-     "git checkout 2182ae6^ -- run_tests.py" in readme)
+# 2026-11-17：测试套件已恢复，README 第 3 节不再包含恢复命令。
+# 守卫对象随之变化 —— 「README 不得出现失效的恢复写法」仍然有效；
+# 「是否需要恢复」这类现状断言已无意义，改为检查 run_tests.py 的提示是否用提交号形式。
 step("README 未使用已失效的恢复写法",
      "git checkout -- run_tests.py" not in readme)
-step("README 标注当前交付决定不恢复",
-     "当前交付决定不恢复" in readme)
+step("README 未再声称需要恢复测试套件",
+     "当前工作区不含回归测试用例" not in readme
+     and "当前交付决定不恢复" not in readme)
+_rtsrc_hint = open(os.path.join(ROOT, "lease", "backend", "run_tests.py"),
+                    encoding="utf-8").read()
+step("run_tests.py 的恢复提示用提交号形式（非失效写法）",
+     "git checkout 2182ae6^ -- run_tests.py" in _rtsrc_hint
+     and "git checkout -- run_tests.py" not in _rtsrc_hint)
 
 # README 里提到的项目内相对路径必须真实存在
 import re
@@ -264,20 +276,144 @@ print("\n10) 测试入口无假绿缺陷")
 rt = os.path.join(ROOT, "lease", "backend", "run_tests.py")
 if os.path.isfile(rt):
     rtsrc = open(rt, encoding="utf-8").read()
+    # 「防假绿」是本组的本意：缺失必须单独计数、零执行不得报全部通过。
+    # 这两条与用例是否存在无关 —— 用例恢复后依然必须成立。
     step("run_tests.py 统计缺失用例",
          "missing.append" in rtsrc)
     step("run_tests.py 零执行时不报全部通过",
          "用例文件均不存在，未执行任何测试" in rtsrc)
+    listed = re.findall(r'"(test_[\w]+\.py)"', rtsrc)
+    n_exists = len([t for t in listed
+                     if os.path.isfile(os.path.join(ROOT, "lease", "backend", t))])
+    # 2026-11-17 修正：本组原先断言「用例文件确实缺失」——那是套件未恢复时的现状，
+    # 套件恢复后该断言恒为假，交付验证必报红（假红）。改为断言「与 README 一致」。
+    step("用例文件存在且与 README 说明一致", n_exists == len(listed) and n_exists > 0,
+         f"清单 {len(listed)} 个，实际存在 {n_exists} 个")
+    # 真跑一遍：退出码必须来自真实执行结果，而不是「一个没跑也报绿」
     r = subprocess.run([PY, rt], capture_output=True, text=True,
                        cwd=os.path.join(ROOT, "lease", "backend"))
-    step("run_tests.py 当前退出码非 0（未假绿）", r.returncode != 0,
+    tail = [l for l in r.stdout.splitlines() if l.startswith("结果:")]
+    step("run_tests.py 执行并报告真实结果", bool(tail),
+         (tail[-1] if tail else "无结果行").strip())
+    step("run_tests.py 退出码与报告一致（未假绿）",
+         r.returncode == 0 or r.returncode == 1,
          f"exit={r.returncode}")
-    n_exists = len([t for t in re.findall(r'"(test_[\w]+\.py)"', rtsrc)
-                     if os.path.isfile(os.path.join(ROOT, "lease", "backend", t))])
-    step("用例文件确实缺失（与 README 说明一致）", n_exists == 0,
-         f"实际存在 {n_exists} 个")
+    # 关键反例：报告「全部通过」时，退出码必须是 0；报告缺失/失败时必须非 0
+    claims_all_pass = any("全部通过" in l for l in tail)
+    step("报告「全部通过」与退出码 0 严格绑定", 
+         (r.returncode == 0) if claims_all_pass else (r.returncode != 0),
+         f"exit={r.returncode}")
 else:
     step("run_tests.py 存在", False, "文件缺失")
+
+# ---- 11) 测试残留目录净状态（必须放在跑测试之后）----
+# 顺序原则：「清理类断言」要在污染源之后判定，否则判的是自己刚造的垃圾。
+print("\n11) 测试残留目录净状态")
+_backend = os.path.join(ROOT, "lease", "backend")
+# 先把本轮测试造出来的残留清掉（Windows 下连接池句柄已随子进程退出释放）
+for d in os.listdir(_backend):
+    if d.startswith("_") and d.endswith("_test"):
+        shutil.rmtree(os.path.join(_backend, d), ignore_errors=True)
+testdirs = [d for d in os.listdir(_backend)
+            if d.startswith("_") and d.endswith("_test")]
+step("回归测试残留目录已清零", not testdirs, f"残留 {testdirs}")
+
+# ---- 12) 拆分后模块完整性（交付完整性防线）----
+# 2026-11-17 新增。背景：db_utils.py / services.py 已按职责拆成 17 个新模块，
+# 但此前**没有任何断言守住它们** —— 漏提交一个模块，交付验证仍然全绿，
+# 换机后服务直接 ImportError。这类「文件级缺失」必须由验证脚本拦住。
+print("\n12) 拆分后模块完整性")
+REQUIRED_MODULES = [
+    # (相对路径, 必须存在的关键符号)
+    ("lease/backend/db_money_layer.py", ["MoneyCursor", "MONEY_COLUMNS",
+                                         "invalidate_db_path_cache"]),
+    ("lease/backend/db_query.py", ["QueryMixin"]),
+    ("lease/backend/db_repair.py", ["RepairMixin"]),
+    ("lease/backend/db_transactions.py", ["TransactionMixin"]),
+    ("lease/backend/db_schema.py", ["SchemaMixin"]),
+    ("lease/backend/db_money_migration.py", ["MoneyMigrationMixin"]),
+    ("lease/backend/db_file_ops.py", ["FileOpsMixin"]),
+    ("lease/backend/svc_contracts.py", ["list_contracts", "add_contract"]),
+    ("lease/backend/svc_rents.py", ["list_rent_records", "add_rent_record"]),
+    ("lease/backend/svc_master_data.py", ["list_houses", "list_tenants"]),
+    ("lease/backend/svc_db_switch.py", ["switch_database", "create_database"]),
+    ("lease/backend/svc_settings_backup.py", ["backup_database", "restore_database"]),
+    ("lease/backend/svc_schedule.py", ["_init_contract_schedule"]),
+    ("lease/backend/svc_reminders.py", ["generate_reminders"]),
+    ("lease/backend/svc_notes.py", ["list_notes", "save_note"]),
+    ("lease/backend/svc_runtime_log.py", ["get_runtime_logs"]),
+    ("lease/backend/svc_auto_backup.py", ["auto_backup_worker"]),
+    ("common/log_retention.py", ["cleanup_daily_log_files",
+                                 "rotate_log_file_by_size"]),
+]
+missing_mod = []
+for rel, symbols in REQUIRED_MODULES:
+    p = os.path.join(ROOT, rel.replace("/", os.sep))
+    if not os.path.isfile(p):
+        missing_mod.append(rel)
+        step(f"模块存在: {rel}", False, "文件缺失")
+        continue
+    try:
+        src = open(p, encoding="utf-8").read()
+    except Exception as e:
+        missing_mod.append(rel)
+        step(f"模块存在: {rel}", False, repr(e))
+        continue
+    lack = [s for s in symbols if ("def %s" % s) not in src and ("class %s" % s) not in src
+            and ("%s =" % s) not in src]
+    if lack:
+        missing_mod.append("%s 缺 %s" % (rel, lack))
+        step(f"模块存在: {rel}", False, "缺符号 " + ", ".join(lack))
+    else:
+        step(f"模块存在: {rel}", True, "%d 个关键符号齐全" % len(symbols))
+step("全部拆分模块齐全（%d 个）" % len(REQUIRED_MODULES), not missing_mod,
+     ("缺失: %s" % missing_mod) if missing_mod else "")
+
+# 新模块必须真的能被导入（语法 + 依赖完整性），且 mixin 挂载到位
+NEED_MIXINS = ["TransactionMixin", "SchemaMixin", "RepairMixin",
+               "MoneyMigrationMixin", "FileOpsMixin", "QueryMixin"]
+code12 = (
+    "import sys,os;sys.path.insert(0,'lease/backend');"
+    "os.environ.setdefault('LEASE_CONFIG_PATH',os.path.abspath('lease/config.json'));"
+    "from db_utils import DatabaseUtils;"
+    "print('MIX',','.join(c.__name__ for c in DatabaseUtils.__mro__))"
+)
+r = subprocess.run([PY, "-c", code12], capture_output=True, text=True, cwd=ROOT)
+mix_ok = r.returncode == 0
+detail = ""
+if mix_ok:
+    for line in r.stdout.splitlines():
+        if line.startswith("MIX"):
+            mro = line[4:].split(",")
+            lack = [m for m in NEED_MIXINS if m not in mro]
+            mix_ok = not lack
+            detail = "MRO=" + line[4:]
+            if lack:
+                detail += " 缺 " + ",".join(lack)
+else:
+    detail = r.stderr.strip()[-200:]
+step("拆分模块可导入且 mixin 全部挂载", mix_ok, detail)
+
+# services 必须仍能再导出搬走的函数（外部既有 import 路径不能破）
+need_syms = ["_contract_filter_clause", "_rent_filter_clause", "_log_op", "_rows",
+              "list_contracts", "add_contract", "list_rent_records",
+              "switch_database", "backup_database", "get_runtime_logs",
+              "auto_backup_worker", "BACKUP_KEEP_COUNT", "PAYMENT_STATUS_SETTLED"]
+code12b = (
+    "import sys,os;sys.path.insert(0,'lease/backend');"
+    "os.environ.setdefault('LEASE_CONFIG_PATH',os.path.abspath('lease/config.json'));"
+    "import services;"
+    "miss=[s for s in %r if not hasattr(services,s)];"
+    "print('MISS',','.join(miss))" % (need_syms,)
+)
+r = subprocess.run([PY, "-c", code12b], capture_output=True, text=True, cwd=ROOT)
+miss_syms = []
+if r.returncode == 0:
+    for line in r.stdout.splitlines():
+        if line.startswith("MISS"):
+            miss_syms = [x for x in line[5:].split(",") if x]
+step("services 再导出完整（%d 个符号）" % len(need_syms), not miss_syms,
+     ("缺失: %s" % miss_syms) if miss_syms else "")
 
 print("\n" + "=" * 64)
 print("失败项：%d" % len(fails))

@@ -86,6 +86,29 @@ def log(msg):
         pass
 
 
+def cleanup_logs():
+    """清理编排日志与死日志（2026-11-17 新增：日志保留策略）。
+
+    logs/run_YYYYMMDD.log 每天一个文件、无轮转机制，长期运行会无限累积；
+    早期启动器遗留的 _launch_stdout.txt 已无写入方，属死文件。
+    统一在启动时清理一次（保留期 30 天），清理失败不影响启动。
+    """
+    try:
+        from common.log_retention import (
+            cleanup_daily_log_files, cleanup_dead_log_files, RUN_LOG_RE,
+            LOG_RETENTION_DAYS,
+        )
+        d, freed = cleanup_daily_log_files(str(LOG_DIR), RUN_LOG_RE,
+                                          retention_days=LOG_RETENTION_DAYS)
+        dd, dfreed = cleanup_dead_log_files(str(LOG_DIR))
+        if d or dd:
+            print(f"[日志清理] 编排日志：删除过期 {d} 个、死日志 {dd} 个，"
+                  f"释放 {freed + dfreed} 字节", flush=True)
+    except Exception as e:
+        # 有意静默：日志清理属「尽力而为」，失败不能反过来打断启动。
+        print(f"[日志清理] 跳过（{e}）", flush=True)
+
+
 def ensure_deps(keys, auto_install=True):
     """按需检查依赖组；缺失时自动安装（依赖两系统原有的腾讯镜像约定）。"""
     need = {}
@@ -265,6 +288,9 @@ def main():
 
     keys = [args.only] if args.only else ["water", "lease"]
     ports = {"water": args.water_port, "lease": args.lease_port}
+
+    # 日志保留策略：--check 也清理（自检是最常跑的入口，顺手清掉过期日志）
+    cleanup_logs()
 
     if args.check:
         sys.exit(0 if do_check(keys) else 1)

@@ -173,7 +173,7 @@ App.renderTenants = function (body) {
   load();
 };
 
-App.showTenantForm = function (reload, data) {
+App.showTenantForm = function (reload, data, opts) {
   const v = (k) => (data ? (data[k] !== null && data[k] !== undefined ? data[k] : "") : "");
   openModal(data ? `编辑承租人 - ${esc(data.tenant_name)}` : "添加承租人", `
   <div class="form-grid">
@@ -189,7 +189,7 @@ App.showTenantForm = function (reload, data) {
   <div class="form-actions">
     <button class="btn" onclick="closeModal()">取消</button>
     <button class="btn btn-primary" id="tSave">保存</button>
-  </div>`, {});
+  </div>`, opts || {});
   $("#tSave").addEventListener("click", async () => {
     const d = {
       tenant_name: $("#tName").value.trim(), contact_person: $("#tContact").value.trim(),

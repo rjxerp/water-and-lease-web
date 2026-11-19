@@ -366,41 +366,41 @@ class DashboardService:
         total_time = time.time() - start_time
         log_info(f"最终返回 {len(contract_expiry_details)} 条未结清的合同到期明细记录，总耗时: {total_time:.3f}秒")
         return contract_expiry_details
-    
+
     @staticmethod
     def get_rent_due_reminders() -> List[Dict[str, str]]:
         """
         获取租金到期提醒数据
-        
+
         返回:
             List[Dict]: 租金到期提醒数据列表
         """
         rent_reminders = []
         conn = None
         cursor = None
-        
+
         try:
             conn = DatabaseUtils.get_connection()
             if not conn:
                 log_error("获取数据库连接失败")
                 return rent_reminders
-                
+
             cursor = conn.cursor()
-            
+
             # 获取当前日期
             today = date.today()
-            
+
             # 修复：租金到期提醒范围与"租金提前提醒天数"设置联动（period_end <= today + rent_reminder_days）
             # 此前固定只显示已到期（period_end <= today），与系统设置脱节
             _, rent_reminder_days = DashboardService.get_reminder_settings()
             future_date = today + timedelta(days=rent_reminder_days)
             future_date_str = future_date.isoformat()
-            
+
             # 查询1: 获取每个合同的最晚一次租金记录
             # 重点：只获取每个合同的最晚一次租金记录，然后检查该记录的租金截止日期是否<=当前日期+提醒天数
             # 优化：在子查询中也筛选合同状态为'执行中'的合同，减少不必要的数据处理
             cursor.execute("""
-                SELECT r.contract_no, r.period_end, c.house_no, c.lessee 
+                SELECT r.contract_no, r.period_end, c.house_no, c.lessee
                 FROM (
                     -- 子查询获取每个执行中合同的最晚租金记录
                     SELECT r.contract_no, MAX(r.period_end) as latest_period_end
@@ -414,7 +414,7 @@ class DashboardService:
                 WHERE r.period_end <= ?
                 ORDER BY r.period_end ASC
             """, (future_date_str,))
-            
+
             rent_record_results = cursor.fetchall()
             for row in rent_record_results:
                 rent_reminders.append({
@@ -423,17 +423,17 @@ class DashboardService:
                     'house_no': row[2],
                     'lessee': row[3]
                 })
-            
+
             # 查询2: 查找合同表中存在但租金记录表中无对应记录的执行中合同
             # 移除合同到期日期限制，返回所有执行中且无租金记录的合同
             cursor.execute("""
-                SELECT c.contract_no, c.house_no, c.lessee, c.start_date 
-                FROM contracts c 
+                SELECT c.contract_no, c.house_no, c.lessee, c.start_date
+                FROM contracts c
                 LEFT JOIN rent_records r ON c.contract_no = r.contract_no
                 WHERE c.status = '执行中' AND r.contract_no IS NULL
                 ORDER BY c.contract_no ASC
             """)
-            
+
             missing_rent_results = cursor.fetchall()
             for row in missing_rent_results:
                 # 当租金截止日期为空时，使用租赁开始日期作为到期日期
@@ -446,27 +446,27 @@ class DashboardService:
                     'start_date': start_date,  # 添加start_date字段
                     'no_rent_record': True  # 修复：标记"从未录入租金记录"，UI 显示"未录租金"
                 })
-            
+
             # 处理重复合同编号,只保留到期日期最晚的记录
             unique_reminders = {}
             for reminder in rent_reminders:
                 contract_no = reminder['contract_no']
                 due_date = reminder['due_date']
-                
+
                 # 如果合同编号不存在或当前记录的到期日期更晚
                 if contract_no not in unique_reminders:
                     unique_reminders[contract_no] = reminder
                 else:
                     # 比较两个记录的到期日期，保留更晚的
                     existing_due_date = unique_reminders[contract_no]['due_date']
-                    
+
                     # 处理日期比较，考虑可能的"未知"值
                     try:
                         # 尝试将两个日期转换为日期对象进行比较
                         if due_date != "未知" and existing_due_date != "未知":
                             current_date = date.fromisoformat(due_date)
                             existing_date = date.fromisoformat(existing_due_date)
-                            
+
                             if current_date > existing_date:
                                 unique_reminders[contract_no] = reminder
                         elif due_date != "未知" and existing_due_date == "未知":
@@ -477,22 +477,22 @@ class DashboardService:
                         # 日期格式异常，优先保留非"未知"的记录
                         if due_date != "未知" and existing_due_date == "未知":
                             unique_reminders[contract_no] = reminder
-            
+
             # 将去重后的记录转换回列表
             rent_reminders = list(unique_reminders.values())
-            
+
             # 过滤只保留收款情况为"未结清"的记录
             filtered_reminders = []
             for reminder in rent_reminders:
                 contract_no = reminder['contract_no']
                 due_date = reminder['due_date']
-                
+
                 # 检查合同是否未结清
                 is_unpaid = not DashboardService.is_contract_paid_up(cursor, contract_no)
-                
+
                 # 检查是否为有效的租金到期记录
                 is_valid_record = False
-                
+
                 if due_date == "未知":
                     # 对于没有租赁开始日期的合同，直接视为有效记录
                     is_valid_record = True
@@ -507,125 +507,124 @@ class DashboardService:
                         # 日期格式异常，跳过此记录
                         log_debug(f"合同 {contract_no} 的租金截止日期格式异常: {due_date}")
                         continue
-                
+
                 # 只添加未结清且有效的记录
                 if is_unpaid and is_valid_record:
                     filtered_reminders.append(reminder)
-            
+
             # 更新为过滤后的结果
             rent_reminders = filtered_reminders
-            
+
             # 按到期日期排序（特殊处理"未知"的条目,将其放在最后）
             rent_reminders.sort(key=lambda x: x['due_date'] if x['due_date'] != "未知" else "9999-12-31")
-            
+
         except Exception as e:
             log_error(f"获取租金到期明细时出错: {str(e)}")
         finally:
             if conn:
                 DatabaseUtils.close_connection(conn)
-                
+
         return rent_reminders
-        
     @staticmethod
     def get_rent_trend_data():
-        """
-        获取租金收入趋势数据
+            """
+            获取租金收入趋势数据
         
-        返回:
-            tuple: (months, receivable, received),分别为月份列表,应收租金列表,已收租金列表
-        """
+            返回:
+                tuple: (months, receivable, received),分别为月份列表,应收租金列表,已收租金列表
+            """
         
-        conn = None
-        cursor = None
+            conn = None
+            cursor = None
         
-        try:
-            # 初始化数据结构
-            months = []
-            receivable = []
-            received = []
-            
-            # 获取数据库连接
-            conn = DatabaseUtils.get_connection()
-            if not conn:
-                log_error("无法获取数据库连接")
-                return [], [], []
-            cursor = conn.cursor()
-            
-            # 获取最近12个月的月份列表
             try:
-                today = date.today()
-                for i in range(12):
-                    # 计算前i个月的日期
-                    year = today.year
-                    month = today.month - i
-                    if month <= 0:
-                        year -= 1
-                        month += 12
-                    months.append(f"{year}-{month:02d}")
+                # 初始化数据结构
+                months = []
+                receivable = []
+                received = []
+            
+                # 获取数据库连接
+                conn = DatabaseUtils.get_connection()
+                if not conn:
+                    log_error("无法获取数据库连接")
+                    return [], [], []
+                cursor = conn.cursor()
+            
+                # 获取最近12个月的月份列表
+                try:
+                    today = date.today()
+                    for i in range(12):
+                        # 计算前i个月的日期
+                        year = today.year
+                        month = today.month - i
+                        if month <= 0:
+                            year -= 1
+                            month += 12
+                        months.append(f"{year}-{month:02d}")
                 
-                # 反转顺序,从最早的月份开始
-                months.reverse()
+                    # 反转顺序,从最早的月份开始
+                    months.reverse()
+                except Exception as e:
+                    log_error(f"生成月份列表时出错: {str(e)}")
+                    # 设置默认的月份列表以确保后续操作能够进行
+                    months = [f"{date.today().year - (i//12)}-{(date.today().month - i%12 -1) % 12 + 1:02d}" for i in range(12)]
+            
+                # 为每个月计算应收金额和已收金额
+                if months:
+                    for month in months:
+                        # 计算该月应收租金总额（execute_query 自动金额 分→元）
+                        # 口径：凡合同期覆盖该月的合同（start_date<=月末 且 end_date>=月初），该月应收其月租。
+                        # 不能按 status='执行中' 筛选——历史月份的应收会漏掉"当时执行中、现已结束"的合同。
+                        try:
+                            # 获取合同期覆盖该月的所有合同的月租金总和
+                            cursor = DatabaseUtils.execute_query(conn, """
+                                SELECT SUM(monthly_rent) 
+                                FROM contracts 
+                                WHERE start_date <= ? || '-01' 
+                                AND end_date >= ? || '-01'
+                            """, (month, month))
+                            result = cursor.fetchone() if cursor else None
+                            month_receivable = result[0] if result and result[0] is not None else 0
+                        except Exception as e:
+                            month_receivable = 0
+                            log_error(f"计算{month}应收金额出错: {str(e)}")
+                    
+                        # 统计该月实际收款金额
+                        try:
+                            # 从rent_records表中统计该月的收款总额
+                            cursor = DatabaseUtils.execute_query(conn, """
+                                SELECT SUM(amount) 
+                                FROM rent_records 
+                                WHERE receipt_date LIKE ? || '%'
+                            """, (month,))
+                            result = cursor.fetchone() if cursor else None
+                            month_received = result[0] if result and result[0] is not None else 0
+                        except Exception as e:
+                            month_received = 0
+                            log_error(f"统计{month}收款金额出错: {str(e)}")
+                    
+                        receivable.append(month_receivable)
+                        received.append(month_received)
+            
+                return months, receivable, received
+            
             except Exception as e:
-                log_error(f"生成月份列表时出错: {str(e)}")
-                # 设置默认的月份列表以确保后续操作能够进行
-                months = [f"{date.today().year - (i//12)}-{(date.today().month - i%12 -1) % 12 + 1:02d}" for i in range(12)]
-            
-            # 为每个月计算应收金额和已收金额
-            if months:
-                for month in months:
-                    # 计算该月应收租金总额（execute_query 自动金额 分→元）
-                    # 口径：凡合同期覆盖该月的合同（start_date<=月末 且 end_date>=月初），该月应收其月租。
-                    # 不能按 status='执行中' 筛选——历史月份的应收会漏掉"当时执行中、现已结束"的合同。
-                    try:
-                        # 获取合同期覆盖该月的所有合同的月租金总和
-                        cursor = DatabaseUtils.execute_query(conn, """
-                            SELECT SUM(monthly_rent) 
-                            FROM contracts 
-                            WHERE start_date <= ? || '-01' 
-                            AND end_date >= ? || '-01'
-                        """, (month, month))
-                        result = cursor.fetchone() if cursor else None
-                        month_receivable = result[0] if result and result[0] is not None else 0
-                    except Exception as e:
-                        month_receivable = 0
-                        log_error(f"计算{month}应收金额出错: {str(e)}")
-                    
-                    # 统计该月实际收款金额
-                    try:
-                        # 从rent_records表中统计该月的收款总额
-                        cursor = DatabaseUtils.execute_query(conn, """
-                            SELECT SUM(amount) 
-                            FROM rent_records 
-                            WHERE receipt_date LIKE ? || '%'
-                        """, (month,))
-                        result = cursor.fetchone() if cursor else None
-                        month_received = result[0] if result and result[0] is not None else 0
-                    except Exception as e:
-                        month_received = 0
-                        log_error(f"统计{month}收款金额出错: {str(e)}")
-                    
-                    receivable.append(month_receivable)
-                    received.append(month_received)
-            
-            return months, receivable, received
-            
-        except Exception as e:
-            log_error(f"获取租金收入趋势数据时出错: {str(e)}")
-            return [], [], []
-        finally:
-            if conn:
-                DatabaseUtils.close_connection(conn)
+                log_error(f"获取租金收入趋势数据时出错: {str(e)}")
+                return [], [], []
+            finally:
+                if conn:
+                    DatabaseUtils.close_connection(conn)
                 cursor = None
                 conn = None
-    
+
     @staticmethod
     def get_dashboard_stats() -> Dict[str, Any]:
         """
-        获取仪表盘统计数据
-        
-        返回:
-            dict: 包含各类统计数据的字典
-        """
+            获取仪表盘统计数据
+
+            返回:
+                dict: 包含各类统计数据的字典
+            """
         stats = {
             'total_contracts': 0,
             'active_contracts': 0,
@@ -637,44 +636,44 @@ class DashboardService:
             'receivable_rent': 0,
             'total_deposit': 0
         }
-        
+    
         conn = None
         cursor = None
-        
+    
         try:
             conn = DatabaseUtils.get_connection()
             if not conn:
                 log_error("获取数据库连接失败")
                 return stats
-                
-            cursor = conn.cursor()
             
+            cursor = conn.cursor()
+        
             # 总合同数
             cursor.execute("SELECT COUNT(*) FROM contracts")
             stats['total_contracts'] = cursor.fetchone()[0]
-            
+        
             # 活跃合同数
             cursor.execute("SELECT COUNT(*) FROM contracts WHERE status = '执行中'")
             stats['active_contracts'] = cursor.fetchone()[0]
-            
+        
             # 已完成合同数
             cursor.execute("SELECT COUNT(*) FROM contracts WHERE status = '已完成'")
             stats['completed_contracts'] = cursor.fetchone()[0]
-            
+        
             # 已中止合同数
             cursor.execute("SELECT COUNT(*) FROM contracts WHERE status = '已中止'")
             stats['terminated_contracts'] = cursor.fetchone()[0]
-            
+        
             # 已逾期合同数
             today = date.today().isoformat()
             cursor.execute("SELECT COUNT(*) FROM contracts WHERE status = '已逾期' OR (status = '执行中' AND end_date < ?)", (today,))
             stats['overdue_contracts'] = cursor.fetchone()[0]
-            
+        
             # 年度租金总额（仅统计执行中合同；execute_query 自动金额 分→元）
             cursor = DatabaseUtils.execute_query(conn, "SELECT SUM(annual_rent) FROM contracts WHERE status = '执行中'")
             result = cursor.fetchone() if cursor else None
             stats['annual_rent'] = result[0] if result and result[0] is not None else 0
-            
+        
             # 已收租金总额（仅统计执行中合同的租金记录，通过 contract_no 关联 contracts 过滤状态）
             cursor = DatabaseUtils.execute_query(
                 conn,
@@ -684,28 +683,28 @@ class DashboardService:
             )
             result = cursor.fetchone() if cursor else None
             stats['received_rent'] = result[0] if result and result[0] is not None else 0
-            
+        
             # 合同总租总额（仅统计执行中合同；total_rent 为含首尾分段累加口径，与租金调整一致）
             cursor = DatabaseUtils.execute_query(conn, "SELECT SUM(total_rent) FROM contracts WHERE status = '执行中'")
             result = cursor.fetchone() if cursor else None
             total_rent_sum = result[0] if result and result[0] is not None else 0
-            
+        
             # 应收租金总额（执行中合同总租 - 已收租金）
             stats['receivable_rent'] = max(0, total_rent_sum - stats['received_rent'])
-            
+        
             # 押金总金额（仅统计执行中合同）
             cursor = DatabaseUtils.execute_query(conn, "SELECT SUM(deposit) FROM contracts WHERE status = '执行中'")
             result = cursor.fetchone() if cursor else None
             stats['total_deposit'] = result[0] if result and result[0] is not None else 0
-            
+        
         except Exception as e:
             log_error(f"获取仪表盘统计数据时出错: {str(e)}")
         finally:
             if conn:
                 DatabaseUtils.close_connection(conn)
-                
+
         return stats
-        
+
     @staticmethod
     def get_renewable_contracts():
         """

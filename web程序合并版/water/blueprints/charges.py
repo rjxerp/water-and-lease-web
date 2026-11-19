@@ -297,7 +297,8 @@ def api_charges_receipt():
     # 本地 Windows：保存后用默认程序（Excel）自动打开，供用户直接浏览
     opened = False
     try:
-        if os.name == "nt":
+        # 2026-11-18：同上 —— 自动化测试时用 WATER_NO_AUTO_OPEN 跳过自动打开 Excel
+        if os.name == "nt" and not os.environ.get("WATER_NO_AUTO_OPEN"):
             os.startfile(full_path)  # type: ignore[attr-defined]
             opened = True
     except Exception:

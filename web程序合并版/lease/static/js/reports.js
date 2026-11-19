@@ -12,6 +12,7 @@ App.renderReports = function (content) {
           <option value="合同统计报表">合同统计报表</option>
           <option value="租金收入报表">租金收入报表</option>
           <option value="收款状态报表">收款状态报表</option>
+          <option value="押金报表">押金报表</option>
         </select>
       </label>
       <label>开始日期: <input type="date" id="repStart" value="${lastYearStr()}"></label>
@@ -27,6 +28,7 @@ App.renderReports = function (content) {
       明细仅列区间内的收款记录。
     </p>
     <div class="report-chart" id="repChart"><p style="color:#999;text-align:center;padding-top:100px">请点击「生成报表」按钮生成图表</p></div>
+    <p class="report-note" id="depSummary" style="display:none;margin:0 0 6px;font-size:12px;color:#7f8c8d"></p>
     <div class="table-wrap" style="max-height:45vh;overflow-y:auto">
       <table class="data-table" id="repTable">
         <thead><tr id="repHead"></tr></thead>
@@ -38,7 +40,7 @@ App.renderReports = function (content) {
     type: $("#repType"), start: $("#repStart"), end: $("#repEnd"),
     gen: $("#repGen"), expX: $("#repExpX"), expP: $("#repExpP"),
     chart: $("#repChart"), head: $("#repHead"), tbody: $("#repTbody"),
-    note: $("#repNote"),
+    note: $("#repNote"), dep: $("#depSummary"),
   };
   sel.gen.addEventListener("click", () => App.loadReport(sel));
   sel.expX.addEventListener("click", () => App.exportReport(sel, "excel"));
@@ -51,6 +53,31 @@ App.renderReports = function (content) {
 // 「收款状态报表」口径较特殊（去重计数 + 双源数据），页面显式提示，避免误读
 App.toggleReportNote = function (sel) {
   if (sel.note) sel.note.style.display = sel.type.value === "收款状态报表" ? "" : "none";
+};
+
+// 「押金报表」明细表上方的统计说明：租户总数（按「租户名称」去重）+ 押金总额
+// 每次生成报表后按当前数据重算，切换报表类型 / 无数据时清空隐藏 → 与表格同步刷新。
+App.updateDepositSummary = function (sel, type, headers, rows) {
+  const box = sel.dep;
+  if (!box) return;
+  const tIdx = headers.findIndex(h => /租户|承租/.test(String(h)));
+  const aIdx = headers.findIndex(h => /金额/.test(String(h)));
+  if (type !== "押金报表" || !rows || !rows.length || tIdx < 0 || aIdx < 0) {
+    box.textContent = "";
+    box.style.display = "none";
+    return;
+  }
+  const names = new Set();
+  let total = 0;
+  rows.forEach(r => {
+    const n = r[tIdx];
+    names.add(String(n === null || n === undefined || n === "" ? "未命名租户" : n));
+    const v = Number(r[aIdx]);
+    if (!isNaN(v)) total += v;
+  });
+  const amount = Math.round(total * 100) / 100;   // 消除多行累加的浮点误差
+  box.textContent = `说明：租户共：${names.size}户，押金总额：${fmtMoney(amount)}元`;
+  box.style.display = "";
 };
 
 App.destroyReportChart = function () {
@@ -68,6 +95,7 @@ App.resetReportView = function (sel) {
   sel.tbody.innerHTML = '<tr><td style="text-align:center;color:#999">请点击「生成报表」按钮查看数据</td></tr>';
   sel.chart.innerHTML = '<p style="color:#999;text-align:center;padding-top:100px">请点击「生成报表」按钮生成图表</p>';
   App.toggleReportNote(sel);
+  App.updateDepositSummary(sel, sel.type.value, [], []);   // 清空押金统计说明（切类型 / 首次进入）
 };
 
 // 请求序号：区分「切换类型」与「生成报表」两条数据流；同一时刻只允许一个请求在飞
@@ -102,6 +130,8 @@ App.loadReport = async function (sel) {
       sel.tbody.innerHTML = rows.map(row => `<tr>${row.map((c, i) =>
         `<td>${esc(moneyIdx.indexOf(i) >= 0 ? fmtMoney(c) : c)}</td>`).join("")}</tr>`).join("");
     }
+    // 押金报表：明细表上方的「租户总数 + 押金总额」说明，随本次数据同步刷新
+    App.updateDepositSummary(sel, type, headers, rows);
     // 图表
     App.renderReportChart(sel.chart, type, r.chart || {});
   } catch (e) {
@@ -224,7 +254,10 @@ App.renderReportChart = function (el, type, chart) {
   }
   const isPayment = type === "收款状态报表";
   const isRentIncome = type === "租金收入报表";
+  const isDeposit = type === "押金报表";
   const isContract = type === "合同统计报表";
+  // 「租金收入报表」与「押金报表」同为单系列金额柱状图，共用柱顶标签 / 顶部留白 / y 轴 grace
+  const isAmountBar = isRentIncome || isDeposit;
   let datasets = [];
   if (isPayment) {
     // X 轴 = 收款状态三态；柱=合同份数（左轴，按合同编号去重），折线=该状态收款金额合计（右轴）
@@ -271,13 +304,13 @@ App.renderReportChart = function (el, type, chart) {
       },
     ];
   } else {
-    // 租金收入报表：显示金额
+    // 租金收入报表 / 押金报表：单系列金额柱状图（标签、留白、grace 完全一致）
     const barDataset = {
-      label: "金额",
+      label: isDeposit ? "押金金额（元）" : "金额",
       data: chart.values || [],
       backgroundColor: "rgba(79,129,189,.75)",
       // 数据集级配置优先于 plugins.datalabels，此处显式开关，避免被全局 display:false 覆盖
-      datalabels: isRentIncome
+      datalabels: isAmountBar
         ? App.barTopLabels(v => fmtMoney(v).replace(/\.00$/, ""), labels.length)
         : { display: false },
     };
@@ -297,7 +330,7 @@ App.renderReportChart = function (el, type, chart) {
         title: { display: !!chart.title, text: chart.title || "" },
       },
       // 顶部留白：出现过柱顶标签的报表都要留，保证最高那根柱的标签不与图例/边框相撞
-      layout: (isRentIncome || isPayment || isContract) ? { padding: { top: 26 } } : {},
+      layout: (isAmountBar || isPayment || isContract) ? { padding: { top: 26 } } : {},
       scales: (isPayment || isContract) ? {
         x: { title: { display: true, text: isPayment ? "收款状态" : "合同状态" } },
         y: {
@@ -319,7 +352,7 @@ App.renderReportChart = function (el, type, chart) {
       } : {
         y: {
           beginAtZero: true,
-          grace: isRentIncome ? "12%" : 0,
+          grace: isAmountBar ? "12%" : 0,
           ticks: { callback: v => fmtMoney(v) },
         },
       },

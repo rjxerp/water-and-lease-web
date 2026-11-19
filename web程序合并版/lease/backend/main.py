@@ -1066,7 +1066,7 @@ def api_export_rents_pdf(statuses: str = "", search: str = "",
 
 
 # ---------------------------------------------------------------- 报表统计
-REPORT_TYPES = ("合同统计报表", "租金收入报表", "收款状态报表")
+REPORT_TYPES = ("合同统计报表", "租金收入报表", "收款状态报表", "押金报表")
 # 「合同统计报表」金额折线纳入的状态（需求指定三态；其余状态只进柱状图）
 CONTRACT_REPORT_AMOUNT_STATUS = ("已完成", "已中止", "执行中")
 
@@ -1124,6 +1124,41 @@ def _build_report(report_type: str, start_date: str, end_date: str) -> dict:
                      "values": [r[1] for r in chart_rows]}
             headers = ["合同编号", "承租方", "收款日期", "收款金额", "所属期间开始", "所属期间截止"]
             return {"headers": headers, "rows": rows, "chart": chart}
+        elif report_type == "押金报表":
+            # 口径（2026-11-16 按房屋维度定稿）：
+            #   柱状图与明细表**同口径** —— 只统计合同状态「执行中」且房屋类型非「招待所」的合同；
+            #   柱状图按房屋编号汇总（同一房屋编号多份合同合并为一根柱），明细表逐份合同一行。
+            # 房屋类型必须取 houses.house_type（与合同管理页一致）：contracts.house_type 有 26 行为 NULL，
+            # 用它判「招待所」会完全失效，故 LEFT JOIN houses，Python 侧再兜底 contracts.house_type。
+            # contracts.deposit 以「分」存储，普通 SELECT 列经 MoneyCursor 自动 /100 转元；
+            # 汇总在 Python 侧用 Decimal 累加（不写 SUM(deposit) 聚合，避免聚合列不触发换算而混入分）。
+            cursor = DatabaseUtils.execute_query(conn,
+                "SELECT c.house_no, h.house_type, c.house_type, c.lessee, c.deposit "
+                "FROM contracts c LEFT JOIN houses h ON c.house_no = h.house_no "
+                "WHERE c.sign_date BETWEEN ? AND ? AND c.status = '执行中' "
+                "AND IFNULL(h.house_type, '') <> '招待所' "
+                "ORDER BY c.house_no, c.sign_date",
+                (start_date, end_date))
+            records = cursor.fetchall() if cursor else []
+            rows = []
+            agg = {}
+            for i, rec in enumerate(records):
+                house_no = rec[0] or ""
+                house_type = rec[1] or rec[2] or ""
+                tenant = rec[3] or "未命名租户"
+                try:
+                    amt = Decimal(str(rec[4] or 0))
+                except (InvalidOperation, ValueError, TypeError):
+                    amt = Decimal("0")
+                rows.append([i + 1, house_no, house_type, tenant, float(amt)])
+                # 柱状图：同一房屋编号的多份合同合并为一根柱
+                agg[house_no] = agg.get(house_no, Decimal("0")) + amt
+            labels = sorted(agg.keys())
+            chart = {"labels": labels,
+                     "values": [float(round(agg[k], 2)) for k in labels],
+                     "title": "押金汇总（按房屋编号）"}
+            headers = ["序号", "房屋编号", "房屋类型", "租户名称", "押金金额"]
+            return {"headers": headers, "rows": rows, "chart": chart, "money_cols": [4]}
         else:  # 收款状态报表
             # ── 口径（2026-09-18 改为「合同口径」，修复未结清恒为 0 的缺陷）──
             #   旧版按「收款记录的 payment_status 快照」分组：未结清合同（累计已收=0）
@@ -1193,7 +1228,7 @@ def api_reports_export(report_type: str, start_date: str, end_date: str, fmt: st
     headers = result["headers"]
     rows = result["rows"]
     money_cols = result.get("money_cols")  # 数值列（如收款金额），导出时套金额格式
-    name_map = {"合同统计报表": "合同统计", "租金收入报表": "租金收入", "收款状态报表": "收款状态"}
+    name_map = {"合同统计报表": "合同统计", "租金收入报表": "租金收入", "收款状态报表": "收款状态", "押金报表": "押金"}
     name = name_map.get(report_type, "报表")
     if fmt == "pdf":
         content = excel_utils.build_pdf(headers, rows, f"{name}（{start_date} ~ {end_date}）")

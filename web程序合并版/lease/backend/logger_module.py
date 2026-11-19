@@ -4,6 +4,14 @@ import traceback
 import re as _re
 from datetime import datetime
 import sys
+
+
+# 日志目录锚点：lease/backend/logger_module.py -> 项目根（lease/）。
+# ⚠️ 必须用**固定锚点**而非 CWD：log_dir 在 config.json 里是相对路径
+#    （'logs'），若按 CWD 解析，从不同目录启动服务会把日志写到
+#    logs/ 、lease/logs/ 、lease/backend/logs/ 三个不同地方 ——
+#    既让保留期清理策略形同虚设，也让「清空运行日志」清错文件。
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from logging.handlers import RotatingFileHandler
 
 # 全局日志记录器
@@ -52,16 +60,22 @@ def _ensure_log_dir(log_dir):
             pass
 
 # 清理超期日志文件（按月分文件的 app_YYYYMM.log 永不轮转，需手动清理）
-def _cleanup_old_logs(log_dir, keep_months=6):
+def _cleanup_old_logs(log_dir, keep_months=6, max_total_bytes=None):
     """删除超过保留月份的旧日志文件
-    
+
     RotatingFileHandler 只轮转同一文件名（app_YYYYMM.log.1/.2...），
     但每月切换新文件后旧月份文件不会被自动清理，长期运行会累积磁盘占用。
     此函数在日志初始化时调用，删除 keep_months 个月前的 app_YYYYMM.log*。
-    
+
+    2026-11-17 新增 max_total_bytes：**单目录总量上限**。
+    原实现只按「月份」维度清理 —— 若某个月日志异常膨胀（如大量重复告警），
+    即使还在保留期内也能把磁盘撑满。此参数按「从旧到新」顺序删到总量达标，
+    永远保留最新的一份（当前月正在写的文件绝不删）。
+
     Args:
         log_dir (str): 日志目录路径
         keep_months (int): 保留最近多少个月的日志，默认 6
+        max_total_bytes (int): 目录内日志总量上限（字节）；None/<=0 表示不限制
     """
     if keep_months <= 0:
         keep_months = 6
@@ -69,6 +83,7 @@ def _cleanup_old_logs(log_dir, keep_months=6):
         if not os.path.isdir(log_dir):
             return
         now = datetime.now()
+        log_files = []
         for fname in os.listdir(log_dir):
             m = _re.match(r'app_(\d{6})\.log', fname)
             if not m:
@@ -78,14 +93,42 @@ def _cleanup_old_logs(log_dir, keep_months=6):
             except ValueError:
                 continue
             months_diff = (now.year - file_month.year) * 12 + (now.month - file_month.month)
+            fpath = os.path.join(log_dir, fname)
             if months_diff > keep_months:
-                fpath = os.path.join(log_dir, fname)
                 try:
                     os.remove(fpath)
                 except OSError:
                     # 有意静默：删不掉只是旧日志多留一会儿，不影响日志系统初始化；
                     # 且此处正处在日志初始化路径上，记日志会递归。
                     pass
+            else:
+                try:
+                    log_files.append((os.path.getmtime(fpath), fpath))
+                except OSError:
+                    pass
+
+        # 总量上限：按 mtime 从旧到新删，保留最新的一份
+        if max_total_bytes and max_total_bytes > 0:
+            total = 0
+            sizes = []
+            for _mt, fpath in log_files:
+                try:
+                    sz = os.path.getsize(fpath)
+                except OSError:
+                    continue
+                total += sz
+                sizes.append((_mt, fpath, sz))
+            if total > max_total_bytes:
+                # 最新的一份永远保留 —— 它是当前正在写的文件
+                sizes.sort(key=lambda x: x[0])
+                for _mt, fpath, sz in sizes[:-1]:
+                    if total <= max_total_bytes:
+                        break
+                    try:
+                        os.remove(fpath)
+                        total -= sz
+                    except OSError:
+                        pass
     except Exception:
         # 有意静默：同上，日志轮转清理属"尽力而为"，失败不能反过来打断日志系统初始化。
         pass
@@ -143,6 +186,10 @@ def init_logger():
         # 从配置获取日志设置
         logging_config = get_logging_config()
         log_dir = logging_config.get('log_dir', 'logs')
+        # 相对路径按**项目根**解析（不按 CWD）—— 保证日志恒定落在
+        # lease/logs/，与 svc_runtime_log._runtime_log_file() 的解析口径一致。
+        if not os.path.isabs(log_dir):
+            log_dir = os.path.join(PROJECT_DIR, log_dir)
         log_level_str = logging_config.get('log_level', 'INFO')
         max_log_size = logging_config.get('max_log_size', 10 * 1024 * 1024)
         backup_count = logging_config.get('backup_count', 5)
@@ -156,7 +203,11 @@ def init_logger():
         _ensure_log_dir(log_dir)
         
         # 清理超过保留月份的旧日志文件（防止按月分文件长期累积）
-        _cleanup_old_logs(log_dir, keep_months=max_log_months)
+        # 2026-11-17：新增目录总量上限 max_log_total_bytes（默认 50 MB），
+        # 防止某个月日志异常膨胀时把磁盘撑满。
+        _cleanup_old_logs(log_dir, keep_months=max_log_months,
+                          max_total_bytes=logging_config.get(
+                              'max_log_total_bytes', 50 * 1024 * 1024))
         
         # 创建日志文件路径
         log_file = os.path.join(log_dir, f'app_{datetime.now().strftime("%Y%m")}.log')

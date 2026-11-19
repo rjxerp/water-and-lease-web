@@ -416,10 +416,12 @@ def api_readings_export():
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     center = Alignment(horizontal="center", vertical="center")
 
-    # 数据按类型分组：水在前，电在后（与图片一致）
-    water_rows = [r for r in rows if r["meter_type"] == "水"]
-    elec_rows  = [r for r in rows if r["meter_type"] == "电"]
-    all_rows = water_rows + elec_rows
+    # 数据排序：**统一规则**（与手抄单打印视图 / 手抄单 Excel 完全一致）——
+    # [类型] 按拼音字母序升序（电 diàn < 水 shuǐ → 电在前），
+    # [类型] 相同则按 [表号] 升序；排序稳定，字段缺失有兜底档位。
+    # 2026-11-18：原先这里是硬编码的「水在前、电在后」，与手抄单两处各写一份 →
+    #               现在统一走 sort_table_rows()，避免行序不一致。
+    all_rows = sort_table_rows(rows)
 
     # 标题行（第1行）
     title_text = f"{month or datetime.now().strftime('%Y年%m月')}水电费抄表单"
@@ -495,19 +497,105 @@ def _prev_month(ym):
     return f"{y}-{m - 1:02d}"
 
 
+# ============ 统一排序（打印视图与 Excel 导出共用，2026-11-18）============
+# 排序规则（对所有产出 / 导出的抄表表格生效）：
+#   1) 第一优先级：[类型] 升序 —— 按**字母/拼音顺序**（电 diàn < 水 shuǐ → 电在前）；
+#   2) 第二优先级：[类型] 相同则按 [表号] 升序；
+#   3) 排序**稳定**：所有排序键相同的行，保持原有相对顺序；
+#   4) 字段缺失兜底：[类型] 缺失 → 排在所有已知类型之后；[表号] 缺失 → 排在有表号之后；
+#      同一兜底档内再按 [租户名称] 升序，最后以原序（稳定）收尾。
+#
+# ⚠️ **单一来源**：浏览器打印视图与导出的 Excel 必须用**同一个**排序函数，
+#    否则两者行序会不一致（之前「水在前/电在后」是各写一份的硬编码）。
+_TYPE_PINYIN = {
+    "电": "dian",   # diàn
+    "水": "shui",   # shuǐ
+}
+
+
+def _type_sort_key(value):
+    """[类型] 的排序键：(类别, 拼音或原值)。
+
+    类别 0 = 已知类型（按拼音字母序）· 1 = 未知类型（按原值升序）· 2 = 缺失（排最后）
+    """
+    s = (value or "").strip() if isinstance(value, str) else ("" if value is None else str(value).strip())
+    if not s:
+        return (2, "", "")
+    if s in _TYPE_PINYIN:
+        return (0, _TYPE_PINYIN[s], "")
+    return (1, s, "")
+
+
+def _meter_no_sort_key(row):
+    """[表号] 的排序键：(类别, 表号, 租户名称)。
+
+    类别 0 = 有表号 · 1 = 缺失（排最后）
+    """
+    no = row.get("meter_no")
+    s = (no or "").strip() if isinstance(no, str) else ("" if no is None else str(no).strip())
+    if not s:
+        return (1, "", (row.get("tenant_name") or "").strip())
+    return (0, s, (row.get("tenant_name") or "").strip())
+
+
+def _row_sort_key(row):
+    """整行排序键：类型（拼音）→ 表号 → 租户名称。"""
+    return _type_sort_key(row.get("meter_type")) + _meter_no_sort_key(row)
+
+
+def sort_table_rows(rows):
+    """按统一规则对抄表明细排序（**返回新列表**，不改原列表）。
+
+    打印视图与 Excel 导出都调用它 —— 这是保证两者行序完全一致的**唯一入口**。
+    Python 的 sorted 是稳定排序，排序键完全相同的行保持原有相对顺序。
+    """
+    return sorted(rows, key=_row_sort_key)
+
+
+def _group_handcopy_items(items, group_by):
+    """按分组方式把手抄表明细分组（与前端旧 groupItems 同语义：首现顺序、组内保序）。
+
+    2026-11-18：分组结果改为**后端产物** —— items 按分组顺序展平后，
+    序号再按**表格实际写出顺序**统一编号。此前序号按「租户原始序」编号，
+    而「按楼栋/地址分组」会重排行序（同一地址的租户被并到一处），
+    导致序号列出现跳号且非递增（1,2,5,6,3,4…）—— 违背「序号连续不间断」的要求。
+    """
+    if group_by != "address":
+        return [{"title": "", "rows": list(items)}]
+    from collections import OrderedDict
+    gmap = OrderedDict()
+    for it in items:
+        key = it.get("address") or "（未填地址）"
+        gmap.setdefault(key, []).append(it)
+    return [{"title": k, "rows": v} for k, v in gmap.items()]
+
+
 def _build_handcopy_data(month, tenant_id, keyword, reader, group_by):
     """手抄单页 / Excel 导出 共用的取数与 meta 构造。
 
-    返回 (items, meta)，其中 items 是「按上一月的本期读数作为本期上期读数」预填后的明细列表，
-    meta 包含页眉标题、抄表员、抄表日期、共 N 户、过滤条件等。
+    返回 (items, meta)：
+      - items：**在册租户**生成的待抄表明细（每租户 水/电 各一条），
+        其中「上期读数」由逐月向前回溯的历史抄表记录预填；
+      - meta：页眉标题、抄表员、抄表日期、共 N 户、过滤条件等。
+
+    2026-11-17 逻辑重写（三个关键点）：
+      1. **清单来源 = 租户**（`tenants.deactivated = 0`），每租户名称提取两次
+         （水一条、电一条）—— 不再依赖「上一月抄过哪些表」，本月新增的表也会列出；
+      2. **上期读数逐月向前回溯**：从上一月的抄表记录开始，按（租户名称, 类型）
+         匹配；上一月没有就继续向前逐月找，直到匹配到**有值**的月份为止；
+      3. **「抄表员」只是页眉标注**，不再是行过滤条件 —— 填一个系统里没人用过的
+         名字，清单照常返回全部数据行，导出也不会再报 400。
     """
     today = datetime.now()
     selected = month or today.strftime("%Y-%m")
-    prev = _prev_month(selected)            # 上一月：取其本期读数作为本期上期读数
 
-    rows = wd.list_readings_for_handcopy(prev, tenant_id, keyword)
-    if reader:
-        rows = [r for r in rows if (r.get("reader") or "").strip() == reader]
+    # ---- 取数：租户清单 + 逐月回溯上期读数 ----
+    rows = wd.build_handcopy_rows(selected, tenant_id, keyword)
+
+    # ---- 统一排序（2026-11-18）：[类型] 拼音升序 → [表号] 升序，稳定 ----
+    # 排序放在**分组之前**：分组时各组内部保持原序 → 组内仍是「类型→表号」有序；
+    # 而排序结果只有这一份，浏览器打印视图与导出的 Excel 共用 → 行序必然一致。
+    rows = sort_table_rows(rows)
 
     # 页眉信息：所选周期（本期）、抄表员、抄表日期（均可在打印页弹窗覆盖）
     try:
@@ -515,15 +603,17 @@ def _build_handcopy_data(month, tenant_id, keyword, reader, group_by):
     except ValueError:
         period_label = selected
 
+    # 抄表员：**仅作页眉标注**。
+    # 未填写时，回填历史上出现过的抄表人（纯展示用，不参与任何行过滤）。
     readers = []
     for r in rows:
         name = (r.get("reader") or "").strip()
         if name and name not in readers:
             readers.append(name)
-    reader_label = reader or ("、".join(readers) if readers else "")
+    reader_label = (reader or "").strip() or ("、".join(readers) if readers else "")
 
     # 抄表日期：默认取【当前日期】。手抄单用于本期（所选月份）现场抄录，
-    # 由抄表员在当日填写；上一月记录里的 reading_date 只是历史读数日期，
+    # 由抄表员在当日填写；历史记录里的 reading_date 只是历史读数日期，
     # 不等于本期抄表日期，故不作为默认值。可在打印页「抄表信息」弹窗内修改。
     date_label = today.strftime("%Y-%m-%d")
 
@@ -531,23 +621,49 @@ def _build_handcopy_data(month, tenant_id, keyword, reader, group_by):
         "meter_no": r.get("meter_no") or "",
         "meter_type": r.get("meter_type") or "",
         "tenant_name": r.get("tenant_name") or "",
-        "address": r.get("tenant_address") or "",
-        "location": r.get("meter_location") or "",
-        # 上一月的「本期读数」即本期手抄单的「上期读数」预填值
-        "previous_reading": r.get("current_reading"),
+        "address": r.get("address") or "",
+        "location": r.get("location") or "",
+        # 逐月回溯到的那个月的「本期读数」= 本期记录的「上期读数」预填值
+        "previous_reading": r.get("previous_reading"),
         "reading_date": str(r.get("reading_date") or "")[:10],
         "reader": r.get("reader") or "",
     } for r in rows]
 
-    # 「共 N 户」= 户主（tenant_name）去重计数
-    households = {(r.get("tenant_name") or "").strip() for r in rows}
+    # ---- 产出前过滤：剔除「回溯无历史」的空行（2026-11-18）----
+    # 上期读数为空 = 往回逐月都没找到**有值**的抄表记录。这类行在现场没有可参照的
+    # 起始值，留在表里只会让打印页与导出的 Excel 显得空洞，徒增现场抄录的无用行。
+    # 剔除后**序号仍然连续** —— 打印页与 Excel 的序号都是「按行累加」生成的
+    # （rowHtml(++seq) / seq += 1），不是从原始行号推导，删行不会留下断号。
+    # 判定用 `is None` 而非 falsy：上期读数 **0.0 是有效值**（如新表初装），
+    # 用 falsy 会把这类行误删。
+    total_before = len(items)
+    items = [it for it in items if it["previous_reading"] is not None]
+    dropped = total_before - len(items)
+
+    # **分组 + 序号统一在后端完成**（打印页与 Excel 共用同一份行序与序号）：
+    #   1) 按分组方式分组（address = 按楼栋/地址；order = 按抄表顺序）；
+    #   2) 按分组顺序**展平**，序号 1..N 严格递增 —— 与表格实际写出顺序一致；
+    #   3) 每个 item 带 group_title 标记，前端据此切块显示组标题（不再自行分组）。
+    groups = _group_handcopy_items(items, group_by)
+    flat = []
+    for g in groups:
+        for it in g["rows"]:
+            it["group_title"] = g["title"]
+            flat.append(it)
+    for _i, _it in enumerate(flat, 1):
+        _it["seq"] = _i
+    items = flat
+
+    # 「共 N 户」= 户主（tenant_name）去重计数（按**过滤后**的行统计）
+    households = {(r.get("tenant_name") or "").strip() for r in items}
     households.discard("")
     total = len(households)
 
-    try:
-        basis_label = datetime.strptime(prev, "%Y-%m").strftime("%Y年%m月")
-    except ValueError:
-        basis_label = prev
+    # 清单为空时的原因（用于给出准确提示）
+    if total_before == 0:
+        empty_reason = "no_tenant"       # 一个在册租户都没有
+    else:
+        empty_reason = "no_history"      # 有租户，但全部回溯不到历史读数
 
     meta = {
         "period": selected,
@@ -556,10 +672,13 @@ def _build_handcopy_data(month, tenant_id, keyword, reader, group_by):
         "reading_date": date_label,
         "date_default": today.strftime("%Y-%m-%d"),
         "total": total,
+        "dropped": dropped,
+        "empty_reason": empty_reason,
         "printed_at": today.strftime("%Y-%m-%d %H:%M"),
         "group_by": group_by,
-        "basis_month": prev,
-        "basis_label": basis_label,
+        # 「上期读数」来源说明：逐月向前回溯（不再是固定「上一月」）
+        "basis_month": _prev_month(selected),
+        "basis_label": "往月回溯",
         "filter": {"month": month, "tenant_id": tenant_id, "keyword": keyword, "reader": reader},
     }
     return items, meta
@@ -570,10 +689,17 @@ def _build_handcopy_data(month, tenant_id, keyword, reader, group_by):
 def handcopy_page():
     """制作手抄单：按当前筛选条件生成可直接打印的手抄单页面。
     不再自动调起 window.print()，打印需用户点击工具条「🖨 打印」按钮触发（避免每次开页都弹打印框）。
-    取数口径：以「抄表周期」所选月份为本期，自动取【上一月】的本期读数作为
-    手抄单「上期读数」预填（与桌面版逻辑一致）；标题显示所选月份。
+
+    取数口径（2026-11-17 重写）：
+      - 清单以**在册租户**为源（`tenants.deactivated = 0`），每个租户名称提取两次
+        （水表一条、电表一条）—— 本月新增的表也会出现在清单里；
+      - 「上期读数」由历史抄表记录**逐月向前回溯**预填：从上一月开始按
+        （租户名称, 类型）匹配，上一月没有就继续向前逐月找，直到匹配到有值的月份；
+      - 「抄表员」**仅作页眉标注**，不参与取数与行过滤 —— 填一个无人使用的名字，
+        清单照常有数据行，不会 0 行 / 400。
+
     筛选口径与列表页 / 导出抄表单一致：month（抄表周期）、tenant_id、keyword，
-    额外支持 reader（抄表员）与 group（address=按楼栋/地址分组，order=按抄表顺序）。
+    额外支持 reader（抄表员标注）与 group（address=按楼栋/地址分组，order=按抄表顺序）。
     """
     month, err = normalize_month(request.args.get("month"))
     if err:
@@ -596,6 +722,14 @@ def api_handcopy_export():
 
     多页处理与打印页一致：按楼栋分组的组标题在每页重复（续页标注「（续）」），
     每页都重复页眉标题、抄表信息、表头与页脚。
+
+    入参（2026-11-17 校准）：
+      - month        抄表周期（必填，格式 YYYY-MM，非法直接 400）
+      - tenant_id    租户筛选
+      - keyword      租户名称 / 表编号 关键字
+      - reader       **仅作页眉标注** —— 不参与取数、不参与行过滤，
+                     填一个系统里没人用过的名字也照常导出，不会 400
+      - group        order（按抄表顺序，默认）/ address（按楼栋·地址分组）
     """
     month, err = normalize_month(request.args.get("month"))
     if err:
@@ -609,9 +743,16 @@ def api_handcopy_export():
 
     items, meta = _build_handcopy_data(month, tenant_id, keyword, reader, group_by)
 
+    # 清单为空才导不出 —— 与抄表员无关。两种原因给不同提示：
+    #   no_tenant  一个在册租户都没有
+    #   no_history 有租户，但往回逐月都回溯不到有值的历史读数
     if not items:
-        return jsonify({"ok": False,
-                        "msg": f"所选周期「{meta['basis_label']}」没有可用的抄表记录，无法导出。"}), 400
+        if meta.get("empty_reason") == "no_tenant":
+            msg = "没有在册租户（deactivated=0），无法生成手抄单。"
+        else:
+            msg = ("所选周期往回逐月均未回溯到有值的历史读数，"
+                   "没有可抄表的记录，无法生成手抄单。")
+        return jsonify({"ok": False, "msg": msg}), 400
 
     from collections import OrderedDict
     from openpyxl import Workbook
@@ -619,15 +760,10 @@ def api_handcopy_export():
     from openpyxl.utils import get_column_letter
 
     # ---- 1. 与 JS buildPages 同构的分页结果 ----
+    # 分组复用统一函数 `_group_handcopy_items`（与 _build_handcopy_data 同一套语义）——
+    # 不再在此处另写一份分组逻辑，避免与后端/前端三处实现漂移。
     ROWS_PER_PAGE = 24
-    if group_by != "address":
-        groups = [{"title": "", "rows": items}]
-    else:
-        gmap = OrderedDict()
-        for it in items:
-            key = it.get("address") or "（未填地址）"
-            gmap.setdefault(key, []).append(it)
-        groups = [{"title": k, "rows": v} for k, v in gmap.items()]
+    groups = _group_handcopy_items(items, group_by)
 
     title_cost = 1 if group_by == "address" else 0
     pages, cur, used = [], {"blocks": []}, 0
@@ -691,7 +827,7 @@ def api_handcopy_export():
     for _p in pages:
         for _b in _p["blocks"]:
             for _it in _b["rows"]:
-                sample_seq += 1
+                sample_seq = _it.get("seq") or (sample_seq + 1)
                 # 序号（数字 + 2 字符 padding）+ 表号 + 户主 + 类型 + 上期读数（原始值）
                 vals = [
                     sample_seq, _it.get("meter_no"), _it.get("tenant_name"),
@@ -823,7 +959,11 @@ def api_handcopy_export():
                 ws.row_dimensions[cur_row].height = 18
                 cur_row += 1
             for it in block["rows"]:
-                seq += 1
+                # 序号取**后端统一编号**（it.seq，1..N 跨页连续）——
+                # 与打印页共用同一份 seq，两处不会各算一遍而错位。
+                seq = it.get("seq")
+                if seq is None:          # 兜底：理论上不会发生（后端必给 seq）
+                    seq += 1
                 page_row_count += 1
                 if it.get("meter_type") == "水":
                     page_water += 1
@@ -904,25 +1044,57 @@ def api_handcopy_export():
     os.makedirs(export_dir, exist_ok=True)
 
     safe_period = _safe_filename_part(meta["period_label"] or meta["period"] or "手抄单")
-    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    # 2026-11-17：时间戳精确到**秒**并在同名时追加序号 —— 原先只精确到分钟，
+    # 同一分钟内的两次导出会写到同一个文件名：单进程直接覆盖旧文件，
+    # **并发**（两个请求同时导出）则一方写文件、另一方读文件 → PermissionError
+    # → 整个导出接口 500。这里保证「绝不覆盖已有文件」。
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"手抄单_{safe_period}_{stamp}.xlsx"
     full_path = os.path.join(export_dir, filename)
+    seq = 1
+    while os.path.exists(full_path):
+        filename = f"手抄单_{safe_period}_{stamp}_{seq}.xlsx"
+        full_path = os.path.join(export_dir, filename)
+        seq += 1
 
     _sanitize_workbook(wb)
-    wb.save(full_path)
+
+    # 落盘失败（例如另一个进程正占用同名文件）**不能**让整个导出 500 ——
+    # 退回到「不落盘，直接返回内存里的内容」，导出功能照常可用。
+    saved_to_disk = False
+    try:
+        wb.save(full_path)
+        saved_to_disk = True
+    except OSError:
+        try:
+            buf_fallback = io.BytesIO()
+            wb.save(buf_fallback)
+            buf_fallback.seek(0)
+            buf = buf_fallback
+        except Exception:
+            pass
 
     # 本地 Windows 下：保存后用默认程序（Excel）打开该文件
     opened = False
-    try:
-        if os.name == "nt":
-            os.startfile(full_path)  # type: ignore[attr-defined]
-            opened = True
-    except Exception:
-        opened = False
+    if saved_to_disk:
+        try:
+            # 2026-11-18：加开关 WATER_NO_AUTO_OPEN —— 自动化测试里每次导出都会
+            # 真的拉起一个 Excel 实例（进程堆积 + 生成 ~$ 锁文件 + 文件被占用删不掉）。
+            # 设该环境变量即跳过自动打开，仅返回文件。
+            if os.name == "nt" and not os.environ.get("WATER_NO_AUTO_OPEN"):
+                os.startfile(full_path)  # type: ignore[attr-defined]
+                opened = True
+        except Exception:
+            opened = False
 
-    buf = io.BytesIO()
-    with open(full_path, "rb") as f:
-        buf.write(f.read())
+    if not saved_to_disk:
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+    else:
+        buf = io.BytesIO()
+        with open(full_path, "rb") as f:
+            buf.write(f.read())
     buf.seek(0)
     return send_file(
         buf,

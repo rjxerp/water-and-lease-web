@@ -9,7 +9,10 @@
     <option value="payment_stat">收费统计报表</option>
     <option value="settlement">结算报表</option>
   </select>
-  <input type="month" id="f-month" class="input" style="width:160px">
+  <label class="toolbar-hint" for="f-month-start">开始年月</label>
+  <input type="month" id="f-month-start" class="input" style="width:160px" value="{{ now.strftime('%Y-%m') }}">
+  <label class="toolbar-hint" for="f-month-end">结束年月</label>
+  <input type="month" id="f-month-end" class="input" style="width:160px" value="{{ now.strftime('%Y-%m') }}">
   <select id="f-tenant" class="input" style="width:180px" style2=""><option value="">全部租户</option></select>
   <button class="btn btn-primary" onclick="load()">查询</button>
   <span class="spacer"></span>
@@ -17,8 +20,21 @@
   <button class="btn" onclick="exportFile('pdf')">⬇ 导出 PDF</button>
 </div>
 <div id="summary-box" class="summary-box"></div>
+<!-- 收费统计表：按租户去重汇总（原饼图模块已替换） -->
+<div id="chart-panel" class="panel" style="display:none">
+  <div class="panel-title">收费统计表</div>
+  <div id="pay-stat-note" class="summary-box"></div>
+  <table class="table" id="pay-stat-tb">
+    <thead><tr>
+      <th>序号</th><th>租户名称</th><th>统计年月区间</th><th>收费总额</th>
+    </tr></thead>
+    <tbody><tr><td colspan="4" class="empty">暂无数据</td></tr></tbody>
+  </table>
+  <div class="table-foot"><span id="pay-stat-count">共 0 户</span></div>
+</div>
 <div class="panel">
   <div class="panel-title" id="report-title">月度水电费报表</div>
+  <div id="detail-summary" class="summary-box" style="display:none"></div>
   <table class="table sortable" id="tb">
     <thead><tr>
       <th>序号</th><th>月份</th><th>租户名称</th><th>类型</th><th>用水量</th><th>水费</th><th>用电量</th><th>电费</th><th>总费用</th><th>已收</th><th>状态</th>
@@ -26,10 +42,6 @@
     <tbody><tr><td colspan="12" class="empty">请设置查询条件后点击「查询」查看明细</td></tr></tbody>
   </table>
   <div class="table-foot"><span id="count">共 0 条</span></div>
-</div>
-<div id="chart-panel" class="panel" style="display:none">
-  <div class="panel-title">收费方式占比</div>
-  <div class="chart-wrap"><svg id="pay-chart" viewBox="0 0 720 220" preserveAspectRatio="xMidYMid meet"></svg></div>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -41,19 +53,39 @@ async function loadTenants() {
 }
 function onTypeChange() {
   const t = $('#f-type').value;
-  $('#f-month').style.display = (t === 'tenant_detail') ? 'none' : '';
+  // 起止年月是四类报表的统一筛选条件，始终显示；租户下拉仅「租户费用明细」用得上
   $('#f-tenant').style.display = (t === 'tenant_detail') ? '' : 'none';
 }
+function readMonthRange() {
+  let start = $('#f-month-start').value, end = $('#f-month-end').value;
+  if (start && end && start > end) {
+    [start, end] = [end, start];
+    $('#f-month-start').value = start;
+    $('#f-month-end').value = end;
+    toast('开始年月晚于结束年月，已自动对调', 'warn');
+  }
+  return { start, end };
+}
 async function load() {
-  const t = $('#f-type').value, month = $('#f-month').value, tid = $('#f-tenant').value;
-  const r = await api(`/api/reports?type=${t}&month=${month}&tenant_id=${tid}`);
+  const t = $('#f-type').value, tid = $('#f-tenant').value;
+  const { start, end } = readMonthRange();
+  const r = await api(`/api/reports?type=${t}&month_start=${start}&month_end=${end}&tenant_id=${tid}`);
   if (!r.ok) return toast(r.msg||'查询失败','error');
   reportData = r;
-  render(t, r, month);
+  render(t, r, start, end);
 }
-function render(t, r, month) {
+function render(t, r, start, end) {
   const titles = { monthly:'月度水电费报表', tenant_detail:'租户费用明细', payment_stat:'收费统计报表', settlement:'结算报表' };
-  $('#report-title').textContent = titles[t] + (month && t!=='tenant_detail' ? `（${month}）` : '');
+  const rangeLabel = (start || end)
+    ? `${start ? monthCN(start) : '最早'}-${end ? monthCN(end) : '最新'}`
+    : '全部年月';
+  $('#report-title').textContent = `${titles[t]}（${rangeLabel}）`;
+  // 「收费统计报表」的笔数/合计说明归到下方收费明细表内；其它三类仍用顶部汇总条
+  const isPayStat = (t === 'payment_stat');
+  $('#summary-box').style.display = isPayStat ? 'none' : '';
+  $('#detail-summary').style.display = isPayStat ? '' : 'none';
+  if (isPayStat) $('#summary-box').innerHTML = '';
+  else $('#detail-summary').innerHTML = '';
   let thead = '', rows = '';
   if (t === 'monthly') {
     thead = `<tr><th>序号</th><th>月份</th><th>租户名称</th><th>类型</th><th>用水量</th><th>水费</th><th>用电量</th><th>电费</th><th>总费用</th><th>已收</th><th>状态</th></tr>`;
@@ -67,8 +99,8 @@ function render(t, r, month) {
   } else if (t === 'payment_stat') {
     thead = `<tr><th>序号</th><th>费用月份</th><th>收费日期</th><th>租户名称</th><th>金额</th><th>收费方式</th><th>收费人</th></tr>`;
     rows = r.rows.map((x,i)=>`<tr><td>${i+1}</td><td>${x.charge_month}</td><td>${x.payment_date}</td><td>${esc(x.tenant_name)}</td><td><b>${x.amount}</b></td><td>${esc(x.payment_method)}</td><td>${esc(x.payer||'')}</td></tr>`).join('');
-    $('#summary-box').innerHTML = `共 <b>${r.summary.count}</b> 笔　收费合计 <b>¥${r.summary.total.toFixed(2)}</b>`;
-    drawPayChart(r.by_method);
+    $('#detail-summary').innerHTML = `共 <b>${r.summary.count}</b> 笔　收费合计 <b>¥${r.summary.total.toFixed(2)}</b>`;
+    renderPayStat(r.rows, start, end);
     $('#chart-panel').style.display = 'block';
   } else {
     thead = `<tr><th>序号</th><th>结算月份</th><th>结算日期</th><th>上缴金额</th><th>出纳</th><th>备注</th></tr>`;
@@ -81,30 +113,46 @@ function render(t, r, month) {
   $('#tb tbody').innerHTML = rows || '<tr><td colspan="12" class="empty">暂无数据</td></tr>';
   $('#count').textContent = `共 ${r.rows.length} 条`;
 }
-function drawPayChart(byMethod) {
-  const svg = $('#pay-chart'); svg.innerHTML = '';
-  const entries = Object.entries(byMethod);
-  if (!entries.length) { svg.innerHTML = '<text x="360" y="110" font-size="13" fill="#999" text-anchor="middle">暂无收费数据</text>'; return; }
-  const total = entries.reduce((s,[k,v])=>s+v,0);
-  const colors = ['#2563EB','#0EA5E9','#10B981','#F59E0B','#8B5CF6','#EC4899','#14B8A6','#F97316'];
-  let acc = 0, cx = 360, cy = 105, R = 85;
-  entries.forEach(([k,v],i)=>{
-    const frac = v/total;
-    const a0 = acc*2*Math.PI - Math.PI/2, a1 = (acc+frac)*2*Math.PI - Math.PI/2;
-    const large = frac > 0.5 ? 1 : 0;
-    const x0 = cx + R*Math.cos(a0), y0 = cy + R*Math.sin(a0);
-    const x1 = cx + R*Math.cos(a1), y1 = cy + R*Math.sin(a1);
-    svg.innerHTML += `<path d="M${cx},${cy} L${x0},${y0} A${R},${R} 0 ${large} 1 ${x1},${y1} Z" fill="${colors[i%colors.length]}"></path>`;
-    const mid = (a0+a1)/2;
-    const lx = cx + (R+18)*Math.cos(mid), ly = cy + (R+18)*Math.sin(mid);
-    svg.innerHTML += `<text x="${lx}" y="${ly+4}" font-size="11" fill="#333" text-anchor="middle">${esc(k)} ${(frac*100).toFixed(0)}%</text>`;
-    acc += frac;
+/* ===== 收费统计表：按租户唯一值去重汇总（原饼图模块已替换） ===== */
+function fmtYuan(v) {
+  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) + '元';
+}
+function monthCN(m) {
+  if (!/^\d{4}-\d{2}$/.test(m || '')) return m ? String(m) : '—';
+  const p = String(m).split('-');
+  return `${p[0]}年${p[1]}月`;
+}
+function renderPayStat(rows, start, end) {
+  // 实际生效区间：用户指定的起止年月优先；某一端留空时，用表格数据覆盖的年月补齐
+  const ms = rows.map(x => x.charge_month)
+                 .filter(m => /^\d{4}-\d{2}$/.test(m || ''))
+                 .sort();
+  const dataFrom = ms[0] || '', dataTo = ms[ms.length - 1] || '';
+  const from = start || dataFrom || end || '';
+  const to = end || dataTo || start || '';
+  const rangeText = from ? `${monthCN(from)}-${monthCN(to)}` : '—';
+
+  // 按租户名称去重，逐户累计收费金额
+  const agg = new Map();
+  rows.forEach(x => {
+    const name = (x.tenant_name == null || x.tenant_name === '') ? '未命名租户' : String(x.tenant_name);
+    agg.set(name, (agg.get(name) || 0) + (Number(x.amount) || 0));
   });
-  svg.innerHTML += `<text x="${cx}" y="${cy+4}" font-size="12" fill="#666" text-anchor="middle">¥${total.toFixed(0)}</text>`;
+  const list = Array.from(agg, item => ({ name: item[0], total: item[1] }))
+                    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
+  // 总额取各行原始金额之和，保证与各行显示金额之和一致
+  const grandTotal = list.reduce((s, x) => s + x.total, 0);
+
+  $('#pay-stat-note').textContent = `从${rangeText}，租户总：${list.length}户，收费总额：${fmtYuan(grandTotal)}。`;
+  $('#pay-stat-tb tbody').innerHTML = list.length
+    ? list.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.name)}</td><td>${rangeText}</td><td><b>${fmtYuan(x.total)}</b></td></tr>`).join('')
+    : '<tr><td colspan="4" class="empty">暂无数据</td></tr>';
+  $('#pay-stat-count').textContent = `共 ${list.length} 户`;
 }
 function exportFile(fmt) {
-  const t = $('#f-type').value, month = $('#f-month').value, tid = $('#f-tenant').value;
-  window.location = `/api/reports/export?type=${t}&fmt=${fmt}&month=${month}&tenant_id=${tid}`;
+  const t = $('#f-type').value, tid = $('#f-tenant').value;
+  const { start, end } = readMonthRange();
+  window.location = `/api/reports/export?type=${t}&fmt=${fmt}&month_start=${start}&month_end=${end}&tenant_id=${tid}`;
 }
 loadTenants(); onTypeChange(); // 初次进入不自动加载明细，用户点击「查询」后才请求数据
 </script>

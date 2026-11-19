@@ -110,8 +110,14 @@ def list_backups():
             for f in files]
 
 
-def delete_backup(name):
-    """删除指定备份文件（仅限 BACKUP_DIR 内的 .db 文件，防路径穿越）"""
+def delete_backup(name, username=""):
+    """删除指定备份文件（仅限 BACKUP_DIR 内的 .db 文件，防路径穿越）
+
+    2026-11-17：补**审计追踪**。此前删除备份是**破坏性且无痕**的操作 ——
+    实测 2026-11-17 20:45 有 4 份备份被删除，operation_logs 里查不到任何记录，
+    事后无法判断是谁、何时、删了哪一份。现在删除成功即写一条操作日志
+    （含文件名与体积），让破坏性操作可追溯。
+    """
     base = os.path.basename(name or "")
     if not base.endswith(".db"):
         return False, "非法的备份文件名"
@@ -122,13 +128,37 @@ def delete_backup(name):
     if not os.path.exists(path):
         return False, "备份文件不存在"
     try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = 0
+    try:
         os.remove(path)
     except OSError as e:
         # 某些环境（沙箱/云盘/杀软拦截）删除会经 SHFileOperationW 之类外壳接口，
         # 可能出现"文件其实已删除却仍抛错"的假失败；按结果二次校验，文件已消失视为成功。
         if not os.path.exists(path):
+            _log_delete(username, base, size)
             return True, ""
         return False, f"删除失败: {e}"
+    _log_delete(username, base, size)
+    return True, ""
+
+
+def _log_delete(username, name, size):
+    """写一条「删除备份」的操作日志（审计追踪用）。
+
+    刻意不抛异常：审计写不进去也不能让删除操作失败 —— 此时备份已经没了，
+    再抛错只会让调用方误以为删除失败而重试。
+    """
+    try:
+        _wd.log_operation(username or "系统", "删除备份",
+                          "删除数据库备份文件: %s（%d 字节）" % (name, size),
+                          "backups", name)
+    except Exception as e:
+        try:
+            _wd.logger.warning("写删除备份的操作日志失败 (%s): %s", name, e)
+        except Exception:
+            pass
     return True, ""
 
 

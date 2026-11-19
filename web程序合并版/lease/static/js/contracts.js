@@ -288,6 +288,46 @@ App.applyContractSort = function (sel) {
   }
 };
 
+/* ---------------- 合同期选项（年 / 月） ----------------
+   value 约定：年期为 "1"/"2"/"3"（保持历史取值不变），月期为 "1m"~"12m"。
+   合同期本身不入库（contracts 表只有 start_date / end_date），仅用于由开始日期推算截止日期；
+   编辑时再由起止日期倒推回显。选项顺序：1/2/3 年，其后依次 1 月 ~ 12 月。 */
+const CONTRACT_PERIOD_YEARS = [1, 2, 3];
+const CONTRACT_PERIOD_MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
+const CONTRACT_PERIOD_VALUES = [
+  ...CONTRACT_PERIOD_YEARS.map(String),
+  ...CONTRACT_PERIOD_MONTHS.map(m => `${m}m`),
+];
+
+/* 由「开始日期 + 合同期取值」推算截止日期：开始 + N 年/月 − 1 天。
+   年分支保持原有 setFullYear 口径逐字不变；月分支把日钳到目标月最后一天，
+   避免 1/31 + 1 月被 setMonth 溢出到 3 月。 */
+function contractPeriodEnd(startStr, value) {
+  const d = new Date(String(startStr) + "T00:00:00");
+  if (isNaN(d.getTime())) return "";
+  const mm = /^(\d+)m$/.exec(String(value || ""));
+  if (mm) {
+    const total = d.getMonth() + Number(mm[1]);
+    const y = d.getFullYear() + Math.floor(total / 12);
+    const m = ((total % 12) + 12) % 12;
+    const lastDay = new Date(y, m + 1, 0).getDate();
+    d.setFullYear(y, m, Math.min(d.getDate(), lastDay));
+  } else {
+    const years = parseInt(String(value || ""), 10);
+    d.setFullYear(d.getFullYear() + (Number.isFinite(years) && years > 0 ? years : 1));
+  }
+  d.setDate(d.getDate() - 1);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/* 选中值校验：只接受 15 个合法取值，非法值统一兜底为「1年」
+   （必须显式判断，否则 parseInt("1m") 会被误当成 1 年） */
+function normalizeContractPeriod(value) {
+  const v = String(value || "");
+  return CONTRACT_PERIOD_VALUES.includes(v) ? v : "1";
+}
+
 /* 合同表单（添加/编辑；prefillData 用于续签自动预填原合同数据） */
 App.showContractForm = async function (sel, contractNo, prefillData) {
   let data = prefillData || null;
@@ -344,14 +384,26 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
   // 水电费收取方式：对齐原版 ['按标准收取','其它']
   const utilityOptions = ["按标准收取", "其它"].map(m => `<option value="${m}" ${v("utility_method") === m ? "selected" : ""}>${m}</option>`).join("") +
     optExtra(["按标准收取", "其它"], v("utility_method"));
-  // 合同期倒推（对齐原版 fillContractData: daysTo//365，1-3 才设置，否则默认1年）
-  let periodYears = 1;
+  // 合同期回显：合同期不入库，仅由起止日期体现。
+  // 优先用「正向计算」逐项精确匹配（与保存时算法同源，年/月期都能正确回显；年期在前，
+  // 12 月与 1 年计算结果等价时归到原有选项「1年」）；匹配不到（历史数据/手工改过截止日）
+  // 再回退原有 days//365 倒推，保持既有兜底行为。
+  let periodValue = "1";
   if (data && !isRenewPrefill && v("start_date") && v("end_date")) {
-    const days = Math.floor((new Date(v("end_date") + "T00:00:00") - new Date(v("start_date") + "T00:00:00")) / 86400000);
-    const y = Math.floor(days / 365);
-    if (y >= 1 && y <= 3) periodYears = y;
+    const start = v("start_date"), end = v("end_date");
+    const matched = CONTRACT_PERIOD_VALUES.find(pv => contractPeriodEnd(start, pv) === end);
+    if (matched) periodValue = matched;
+    else {
+      const days = Math.floor((new Date(end + "T00:00:00") - new Date(start + "T00:00:00")) / 86400000);
+      const y = Math.floor(days / 365);
+      if (y >= 1 && y <= 3) periodValue = String(y);
+    }
   }
-  const periodOptions = [1, 2, 3].map(p => `<option value="${p}" ${periodYears === p ? "selected" : ""}>${p}年</option>`).join("");
+  // 选项顺序：原有 1/2/3 年在上且取值/文案不变，其后依次 1月 ~ 12月
+  const periodOptions = [
+    ...CONTRACT_PERIOD_YEARS.map(y => ({ value: String(y), label: `${y}年` })),
+    ...CONTRACT_PERIOD_MONTHS.map(m => ({ value: `${m}m`, label: `${m}月` })),
+  ].map(o => `<option value="${o.value}" ${periodValue === o.value ? "selected" : ""}>${o.label}</option>`).join("");
   // 合同状态：续签预填视为新合同，默认"执行中"（对齐原版 handleRenewContract 新窗口默认状态）
   const statusVal = isRenewPrefill ? "" : v("status");
 
@@ -400,7 +452,10 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
     </div>
     <div class="form-row">
       <div class="form-group"><label class="required bold">承租人(乙方)</label>
-        <select id="fTenant">${tenantOptions}${tenantExtra}</select></div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <select id="fTenant" style="flex:1;min-width:0">${tenantOptions}${tenantExtra}</select>
+          <button type="button" class="btn btn-sm" id="fAddTenantBtn" name="添加承租人" title="添加承租人" aria-label="添加承租人" style="white-space:nowrap;flex-shrink:0">...</button>
+        </div></div>
       <div class="form-group"><label class="required">承租方</label>
         <input type="text" id="fLessee" value="${esc(v("lessee"))}"></div>
       <div class="form-group"><label>承租人身份证</label>
@@ -600,19 +655,55 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
   };
   $("#fTenant").addEventListener("change", fillTenantInfo);
 
-  // 合同期联动：开始日期/合同期变化 → 自动计算截止日期（开始 + N年 - 1天；对齐原版 updateEndDate）
+  /* 「...」→ 以弹窗形式打开「添加承租人」：保存成功后刷新承租人资料并回填当前合同表单。
+     opts.stack 让承租人弹窗叠在合同表单之上，关闭时原样恢复（见 app.js openModal/closeModal），
+     因此合同表单已填内容、附件列表与全部联动事件都不会丢失。 */
+  const addTenantBtn = $("#fAddTenantBtn");
+  if (addTenantBtn) addTenantBtn.addEventListener("click", () => {
+    const knownIds = new Set(tenants.data.map(t => String(t.id)));
+    App.showTenantForm(async () => {
+      try {
+        const r = await API.get("/api/basic/tenants");
+        const fresh = r.data || [];
+        tenants.data = fresh;                        // fillTenantInfo 联动查询同步改用最新数据
+        const sel = $("#fTenant");
+        const cur = sel.value;
+        const persons = fresh.map(t => t.contact_person || "");
+        sel.innerHTML = '<option value="">请选择承租人</option>' +
+          fresh.map(t => `<option value="${esc(t.contact_person || "")}">${esc(t.tenant_name)}</option>`).join("") +
+          ((cur && !persons.includes(cur)) ? `<option value="${esc(cur)}">${esc(cur)}</option>` : "");
+        // 后端 POST 只返回 message，用保存前后的 id 差集定位本次新增的承租人
+        const added = fresh.slice().reverse().find(t => !knownIds.has(String(t.id)));
+        if (added && added.contact_person) {
+          sel.value = added.contact_person;
+          fillTenantInfo();                          // 复用既有联动：承租方 / 身份证 / 电话
+        } else if (added) {
+          // 未填联系人时下拉值本为空，按资料直接回填表单字段
+          sel.value = "";
+          $("#fLessee").value = added.tenant_name || "";
+          $("#fTenantId").value = added.contact_id || "";
+          $("#fTenantPhone").value = added.contact_phone || "";
+        } else {
+          sel.value = cur;                          // 兜底：保留原选择
+        }
+        toast(added ? "承租人已添加并回填到合同表单" : "承租人资料已刷新", "success");
+      } catch (e) { toast("承租人资料刷新失败: " + e.message, "error"); }
+    }, null, { stack: true });
+  });
+
+  // 合同期联动：开始日期/合同期变化 → 自动计算截止日期
+  // 年期沿用「开始 + N 年 − 1 天」口径；月期为「开始 + N 月 − 1 天」，统一走 contractPeriodEnd
   const fmtDate = (d) => {
     const p = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   };
   const updateEndDate = () => {
     const s = $("#fStartDate").value;
-    const years = parseInt($("#fContractPeriod").value, 10) || 1;
     if (!s) return;
-    const d = new Date(s + "T00:00:00");
-    d.setFullYear(d.getFullYear() + years);
-    d.setDate(d.getDate() - 1);
-    $("#fEndDate").value = fmtDate(d);
+    const raw = $("#fContractPeriod").value;
+    const periodValue = normalizeContractPeriod(raw);
+    if (raw !== periodValue) $("#fContractPeriod").value = periodValue;   // 选中值校验：非法值纠正回 1年
+    $("#fEndDate").value = contractPeriodEnd(s, periodValue);
   };
   $("#fStartDate").addEventListener("change", updateEndDate);
   $("#fContractPeriod").addEventListener("change", updateEndDate);

@@ -76,11 +76,25 @@ def setup_file_logging():
     背景：start_web.bat 改用 pythonw.exe（无控制台窗口）后台常驻启动，
     避免最小化的黑窗被误关导致服务意外退出（这正是『打开页面空白』的直接原因之一）。
     pythonw 下 sys.stdout 可能为 None，这里逐流容错，保证日志文件始终可写。
+
+    2026-11-17 新增：server.log 是**单文件追加写**，没有任何轮转机制，
+    长期运行会无限增长（实测已 267 KB 且仍在涨）。启动时做一次按大小归档：
+    超过上限（默认 5 MB）就改名为 server.log.1 并重新开一个空文件。
     """
     log_dir = os.path.join(BASE_DIR, "logs")
     log_path = os.path.join(log_dir, "server.log")
     try:
         os.makedirs(log_dir, exist_ok=True)
+        # 按大小归档（失败不影响启动：归档只是防磁盘膨胀，不是功能必需）
+        try:
+            import sys as _sys
+            _root = os.path.dirname(BASE_DIR)
+            if _root not in _sys.path:
+                _sys.path.insert(0, _root)
+            from common.log_retention import rotate_log_file_by_size
+            rotate_log_file_by_size(log_path, verbose=True)
+        except Exception as e:
+            print(f"[日志] server.log 归档跳过（{e}）")
         f = open(log_path, "a", encoding="utf-8", buffering=1)
     except Exception:
         return

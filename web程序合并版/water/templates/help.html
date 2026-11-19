@@ -133,7 +133,7 @@
           <div class="hc-feat" id="feat-payments"><div class="hc-feat-ico" aria-hidden="true">💵</div><div><div class="hc-feat-name">收费管理</div><div class="hc-feat-desc">收取费用并下载 PDF 收费凭证（含金额中文大写）；选租户 + 费用月份自动带出应收 / 已收 / 待收，支持批量删除。</div></div></div>
           <div class="hc-feat" id="feat-arrears"><div class="hc-feat-ico" aria-hidden="true">⏰</div><div><div class="hc-feat-name">欠费管理</div><div class="hc-feat-desc">自动列出欠费 &gt; 0 的费用，支持单条收费、勾选后一键批量收费（弹窗可指定本次「收费日期」）、导出欠费明细表。</div></div></div>
           <div class="hc-feat" id="feat-settlements"><div class="hc-feat-ico" aria-hidden="true">🏦</div><div><div class="hc-feat-name">结算管理</div><div class="hc-feat-desc">按月份登记结算单（每月唯一），可一键「计算当月已收」自动填入金额；结算后该月费用与收费记录被锁定，不可删除。</div></div></div>
-          <div class="hc-feat" id="feat-reports"><div class="hc-feat-ico" aria-hidden="true">📈</div><div><div class="hc-feat-name">报表中心</div><div class="hc-feat-desc">4 类报表：月度水电费报表、租户费用明细、收费统计报表、结算报表；支持导出 Excel 与 PDF，收费统计附收费方式占比图。</div></div></div>
+          <div class="hc-feat" id="feat-reports"><div class="hc-feat-ico" aria-hidden="true">📈</div><div><div class="hc-feat-name">报表中心</div><div class="hc-feat-desc">4 类报表：月度水电费报表、租户费用明细、收费统计报表、结算报表；四类统一用「开始年月 / 结束年月」按含两端的范围取数（默认当前年月，支持跨年，留空则该端不限），租户费用明细可再叠加租户筛选；支持导出 Excel 与 PDF，收费统计附按租户汇总的「收费统计表」。</div></div></div>
           <div class="hc-feat hc-feat-admin" id="feat-admin"><div class="hc-feat-ico" aria-hidden="true">⚙️</div><div><div class="hc-feat-name">系统设置 / 用户管理</div><div class="hc-feat-desc">管理员专属：<b>选择数据库（在 data/ 目录清单或任意目录中热切换，切换后立即生效）</b>、抄表与备份参数设置、数据库备份 / 恢复 / 删除、数据初始化、操作日志查看与清空、用户与角色管理（新增 / 编辑 / 重置密码 / 删除）；角色分「管理员 / 抄表员」，主数据维护与各类写操作也仅管理员可执行。</div></div></div>
         </div>
       </section>
@@ -148,7 +148,7 @@
 
         <div class="hc-steps" id="guide-steps">
           <div class="hc-step"><div class="hc-step-no">1</div><div><div class="hc-step-t">建立基础档案</div><div class="hc-step-d">先维护 <b>租户</b>（谁在住）、<b>水电表</b>（哪只表属于哪户）、<b>价格</b>（水价 / 电价）。这是后续计费的基础。</div></div></div>
-          <div class="hc-step"><div class="hc-step-no">2</div><div><div class="hc-step-t">录入抄表</div><div class="hc-step-d">每月抄表：可直接在「抄表管理」点 <b>＋ 新增抄表</b> 录入（抄表人、抄表日期必填）；或点 <b>📝 制作手抄单</b> 生成打印页（可切换「按楼栋 / 地址分组」与「按抄表顺序」两种排版），打印空白单现场抄写后，再点 <b>⬆ 导入手抄单</b> 回填上传。</div></div></div>
+          <div class="hc-step"><div class="hc-step-no">2</div><div><div class="hc-step-t">录入抄表</div><div class="hc-step-d">每月抄表：可直接在「抄表管理」点 <b>＋ 新增抄表</b> 录入（抄表人、抄表日期必填）；或点 <b>📝 制作手抄单</b> 生成打印页（可切换「按楼栋 / 地址分组」与「按抄表顺序」两种排版），打印空白单现场抄写后，再点 <b>⬆ 导入手抄单</b> 回填上传。手抄单清单按<b>在册租户</b>逐户生成（水表一条、电表一条），「上期读数」自动从历史抄表记录<b>逐月向前回溯</b>预填；弹窗里填的「抄表员」<b>仅作页眉标注</b>，不影响清单与导出。</div></div></div>
           <div class="hc-step"><div class="hc-step-no">3</div><div><div class="hc-step-t">计算费用</div><div class="hc-step-d">到「费用管理」选好月份点 <b>🧮 计算当月费用</b>，系统按「抄表用量 × 对应单价」自动生成当月账单；重复计算会更新已有记录，不会重复生成。</div></div></div>
           <div class="hc-step"><div class="hc-step-no">4</div><div><div class="hc-step-t">收取费用</div><div class="hc-step-d">「收费管理」点 <b>＋ 收费</b> 选租户 + 费用月份后自动带出应收 / 已收 / 待收；或从「欠费管理」勾选多条点 <b>💰 批量收费（已选 n）</b> 一次性收款 —— 此时会弹出「批量收费 · 收费日期」窗口（日期默认当天、可自行修改），确认后该日期统一写入每条收费记录的「收费日期」列。每笔收费均可点「凭证」下载 PDF 凭证。</div></div></div>
           <div class="hc-step"><div class="hc-step-no">5</div><div><div class="hc-step-t">结算与报表</div><div class="hc-step-d">月末到「结算管理」点 <b>＋ 新增结算</b>，用 <b>计算当月已收</b> 自动填入金额后保存，该月数据即被锁定；再到「报表中心」查询并导出月度、租户、收费、结算四类报表。</div></div></div>
@@ -170,6 +170,9 @@
             <p>支持两种格式，<b>无需先下载模板</b>：</p>
             <ul class="hc-ul">
               <li><b>手抄单回填格式</b>：直接用「制作手抄单」导出的 xlsx 填写后上传，列名差异（户主 / 表号 / 类型 / 上期读数 / 本期读数）已自动适配。</li>
+              <li><b>手抄单取数口径</b>（2026-11-17 起）：清单来自 <b>tenants 表 deactivated=0</b> 的在册租户，每个租户名称提取两次（水表一条、电表一条）；「上期读数」从上一月的抄表记录开始，按（租户名称 + 类型）匹配并逐月向前回溯，直到匹配到有值的月份为止。</li>
+              <li><b>手抄单表内留空行的处理</b>（2026-11-18 起）：「上期读数」为空（往回逐月都匹配不到有值记录）的行<strong>不进入表格</strong>，打印页与导出的 Excel 均已剔除；<strong>序号由后端统一编号（1..N 严格递增）</strong>，删除留空行后不会跳号，「按楼栋 / 地址分组」重排行序时序号同样保持连续。</li>
+              <li><b>表格排序规则</b>（2026-11-18 起，适用于抄表管理下所有产出与导出表格）：第一优先级按 <b>[类型] 升序</b>，按<b>字母 / 拼音顺序</b>排列（电 diàn &lt; 水 shuǐ，即<strong>电表在前、水表在后</strong>）；第二优先级在 [类型] 相同时按 <b>[表号] 升序</b>。排序稳定；[类型] 缺失排在已知类型之后、[表号] 缺失排在该类最后。浏览器打印视图与导出的 Excel 使用<b>同一套排序</b>，行序完全一致。</li>
               <li><b>历史导入格式</b>：表头行依次为 租户名称、表编号、表类型、上次读数、当前读数、调整值、用量、抄表日期、抄表人。</li>
             </ul>
             <p class="hc-note">系统会在前 6 行内自动定位表头（识别「表号」或「租户名称」），无需固定行号；抄表员与抄表日期可写在手抄单第 2 行，导入时自动识别。导入前会做重复数据与用量超限校验：检测到同月 / 同租户 / 同表号重复记录将整批取消；用量超限可逐项选择「跳过超限行」或「仍导入全部」。</p>
@@ -948,7 +951,7 @@ function renderAbout(r, box) {
     ['数据规模', '租户 ' + val(c.tenants) + ' · 水电表 ' + val(c.meters) + ' · 价格 ' + val(c.prices) +
                 ' · 抄表 ' + val(c.readings) + ' · 费用 ' + val(c.charges) + ' · 收费 ' + val(c.payments) +
                 ' · 结算 ' + val(c.settlements) + ' · 用户 ' + val(c.users)],
-    ['技术栈', 'Flask + waitress + SQLite + openpyxl + reportlab'],
+    ['技术栈', 'Flask + waitress（生产模式）+ SQLite + openpyxl + reportlab'],
   ];
   // 长字段（数据库绝对路径、数据规模）独占一整行，短字段两列并排 —— 窄屏下更不容易挤成一团
   const WIDE = { '数据库文件': 1, '数据规模': 1 };

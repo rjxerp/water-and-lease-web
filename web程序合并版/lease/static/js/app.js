@@ -135,15 +135,39 @@ function toast(msg, type) {
 
 function confirmDlg(msg) { return window.confirm(msg); }
 
+/* 弹窗栈：仅在 opts.stack 时启用。暂存的是「真实 DOM 节点」而非 innerHTML，
+   因此上层弹窗的事件绑定、已填字段值、附件列表等状态在恢复后全部保留。
+   不传 opts.stack 时（即绝大多数现有调用）行为与改造前完全一致。 */
+const _modalStack = [];
+
 function openModal(title, bodyHtml, opts) {
   opts = opts || {};
+  if (opts.stack) {
+    const body = $("#modalBody");
+    const nodes = [];
+    while (body.firstChild) nodes.push(body.removeChild(body.firstChild));
+    _modalStack.push({ nodes, title: $("#modalTitle").textContent, cls: $("#modalBox").className });
+  }
   $("#modalTitle").textContent = title;
   $("#modalBody").innerHTML = bodyHtml;
   const box = $("#modalBox");
   box.className = "modal" + (opts.wide ? " wide" : "") + (opts.narrow ? " narrow" : "") + (opts.detail ? " detail" : "");
   $("#modalMask").hidden = false;
 }
-function closeModal() { $("#modalMask").hidden = true; }
+function closeModal() {
+  if (_modalStack.length) {
+    // 有上层弹窗：原样恢复它，而不是关闭整个遮罩（覆盖取消 / × / 点遮罩 / 保存成功等全部关闭路径）
+    const prev = _modalStack.pop();
+    const body = $("#modalBody");
+    body.innerHTML = "";
+    prev.nodes.forEach(n => body.appendChild(n));
+    $("#modalTitle").textContent = prev.title;
+    $("#modalBox").className = prev.cls;
+    $("#modalMask").hidden = false;
+    return;
+  }
+  $("#modalMask").hidden = true;
+}
 
 function setLoading(btn, loading, text) {
   if (!btn) return;
@@ -480,7 +504,7 @@ const App = {
    仪表盘
    ============================================================ */
 App.renderDashboard = async function (content) {
-  content.innerHTML = `<div class="panel"><div class="panel-title">经营统计</div>
+  content.innerHTML = `<div class="panel"><div class="panel-title">概览</div>
     <div class="stats-grid" id="dashStats"></div>
     <div class="dash-grid">
       <div class="panel" style="margin-bottom:0"><div class="panel-title">租金到期明细</div>
@@ -512,8 +536,8 @@ App.renderDashboard = async function (content) {
     const cExpiry = document.getElementById("expiryCond");
     const cRent = document.getElementById("rentDueCond");
     const cRenew = document.getElementById("renewableCond");
+    if (cRent) cRent.textContent = `说明：租金到期日在未来 ${rd} 天内（含已逾期）合同`;
     if (cExpiry) cExpiry.textContent = `说明：到期日在未来 ${cd} 天内（含已逾期）合同`;
-    if (cRent) cRent.textContent = `说明：到期日在未来 ${rd} 天内（含已到期/未结清）合同`;
     if (cRenew) cRenew.textContent = `说明：已中止/已完成且房屋后续未再租出的空置合同`;
     this.renderDashStats($("#dashStats"), stats);
     this.renderRentTrendChart($("#rentTrendChart"), trend);
@@ -637,6 +661,7 @@ App.renderExpiryTable = function (el, list) {
   </tbody></table>`;
 };
 
+/* 租金到期明细表 */
 App.renderRentDueTable = function (el, list) {
   if (!list.length) { el.innerHTML = '<p class="hint" style="color:#999;padding:16px">暂无记录</p>'; return; }
   el.innerHTML = `<table class="data-table"><thead><tr>

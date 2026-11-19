@@ -10,7 +10,8 @@ venv/
 # 运行时产物
 logs/
 water/logs/
-lease/backend/logs/
+# lease 业务日志（2026-11-17 起固定落在 lease/logs/ —— 不再随启动目录漂移）
+lease/logs/
 
 # 数据库（业务数据由各子系统备份功能管理，不入库）
 *.db

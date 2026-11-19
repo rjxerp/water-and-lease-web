@@ -30,19 +30,101 @@ from core.excel_export import (
 
 bp = Blueprint("reports", __name__)
 
+# ============ 起止年月范围（含两端）============
+# 'YYYY-MM' 的字典序与时间序一致，同年 / 跨年 / 12→1 月边界都可直接比较。
+
+# 四类报表各自的「归属年月」字段；统一在 F4 数据源处过滤，展示与导出不会漂移
+_MONTH_FIELD = {
+    "monthly": "month",
+    "tenant_detail": "month",
+    "payment_stat": "charge_month",
+    "settlement": "settle_month",
+}
+
+
+def _parse_month_range():
+    """解析 query 里的 month_start / month_end，返回 ((start, end), error)。
+
+    - 空值 = 开放边界；两端都空 = 不限制年月（全量）。
+    - 两个新参数都缺省时兼容旧 `month=` 单月参数，等价于起=止=该月。
+    - 开始晚于结束自动对调，保证直接调 API 也不会取到空集或异常。
+    """
+    start, err = normalize_month(request.args.get("month_start"))
+    if err:
+        return None, err
+    end, err = normalize_month(request.args.get("month_end"))
+    if err:
+        return None, err
+    if not start and not end:
+        legacy, err = normalize_month(request.args.get("month"))
+        if err:
+            return None, err
+        if legacy:
+            start = end = legacy
+    if start and end and start > end:
+        start, end = end, start
+    return (start, end), None
+
+
+def _month_cn(m):
+    return "%s年%s月" % (m[:4], m[5:7])
+
+
+def _range_label(start, end):
+    """报表标题里展示的生效范围文案。"""
+    if start and end:
+        return "%s-%s" % (_month_cn(start), _month_cn(end))
+    if start:
+        return "%s起" % _month_cn(start)
+    if end:
+        return "截至%s" % _month_cn(end)
+    return "全部年月"
+
+
+def _range_tag(start, end):
+    """下载文件名里的范围片段，只含 ASCII，避免中文/符号带来的兼容问题。"""
+    if start and end:
+        return "%s_%s" % (start, end)
+    if start:
+        return "%s_open" % start
+    if end:
+        return "open_%s" % end
+    return "all"
+
+
+def _row_month(row, field):
+    try:
+        return row[field] or ""
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def _in_month_range(value, start, end):
+    """含两端的年月比较；没有归属年月的记录不属于任何指定范围。"""
+    m = str(value or "")
+    if not m:
+        return False
+    if start and m < start:
+        return False
+    if end and m > end:
+        return False
+    return True
+
+
 # ============ 报表 API ============
 
 @bp.route("/api/reports")
 @login_required
 def api_reports():
     rtype = request.args.get("type", "monthly")
-    month, err = normalize_month(request.args.get("month"))
+    rng, err = _parse_month_range()
     if err:
         return bad_request(err)
+    start, end = rng
     tenant_id = request.args.get("tenant_id", "")
 
     # F4：统一走 api_reports_data 取数，与导出口径保持一致
-    data = api_reports_data(rtype, month, tenant_id)
+    data = api_reports_data(rtype, start, end, tenant_id)
     if data is None:
         return jsonify({"ok": False, "msg": "未知报表类型"})
     rows = data["rows"]
@@ -94,23 +176,26 @@ def api_reports_export():
     """导出报表 Excel / PDF"""
     rtype = request.args.get("type", "monthly")
     fmt = request.args.get("fmt", "xlsx")
-    month, err = normalize_month(request.args.get("month"))
+    rng, err = _parse_month_range()
     if err:
         return bad_request(err)
+    start, end = rng
     tenant_id = request.args.get("tenant_id", "")
-    data = api_reports_data(rtype, month, tenant_id)
+    data = api_reports_data(rtype, start, end, tenant_id)
     if data is None:
         return jsonify({"ok": False, "msg": "未知报表类型"})
 
+    label, tag = _range_label(start, end), _range_tag(start, end)
+
     if fmt == "pdf":
-        buf = _report_pdf(rtype, data, month)
-        return pdf_response(buf, f"报表_{rtype}_{month or '全部'}.pdf")
+        buf = _report_pdf(rtype, data, label)
+        return pdf_response(buf, f"报表_{rtype}_{tag}.pdf")
 
     wb, ws = new_sheet({"monthly": "月度报表", "tenant_detail": "租户明细",
                         "payment_stat": "收费统计", "settlement": "结算报表"}.get(rtype, "报表"))
 
     if rtype == "monthly":
-        write_title(ws, f"月度水电费报表（{month}）", "I", align=ALIGN_CENTER)
+        write_title(ws, f"月度水电费报表（{label}）", "I", align=ALIGN_CENTER)
         write_blank_row(ws)
         write_header(ws, ["序号", "月份", "租户名称", "租户类型", "水费", "电费",
                           "总费用", "已收", "状态"],
@@ -124,7 +209,7 @@ def api_reports_export():
                              _money(sum(r["total_charge"] for r in data["rows"])),
                              _money(sum(r["paid_amount"] for r in data["rows"])), ""])
     elif rtype == "tenant_detail":
-        write_title(ws, "租户费用明细", "J", align=ALIGN_CENTER)
+        write_title(ws, f"租户费用明细（{label}）", "J", align=ALIGN_CENTER)
         write_blank_row(ws)
         write_header(ws, ["序号", "月份", "租户名称", "用水量", "水费", "用电量",
                           "电费", "总费用", "已收", "状态"],
@@ -134,7 +219,7 @@ def api_reports_export():
                          r["paid_amount"], r["status"]]
                         for i, r in enumerate(data["rows"], 1)))
     elif rtype == "payment_stat":
-        write_title(ws, f"收费统计报表（{month or '全部'}）", "G", align=ALIGN_CENTER)
+        write_title(ws, f"收费统计报表（{label}）", "G", align=ALIGN_CENTER)
         write_blank_row(ws)
         write_header(ws, ["序号", "费用月份", "收费日期", "租户名称", "金额", "收费方式", "收费人"],
                      fill=HEADER_FILL_BLUE, align=ALIGN_CENTER)
@@ -144,7 +229,7 @@ def api_reports_export():
         write_total_row(ws, ["合计", "", "", "",
                              _money(sum(r["amount"] for r in data["rows"])), "", ""])
     elif rtype == "settlement":
-        write_title(ws, "结算报表", "F", align=ALIGN_CENTER)
+        write_title(ws, f"结算报表（{label}）", "F", align=ALIGN_CENTER)
         write_blank_row(ws)
         write_header(ws, ["序号", "结算月份", "结算日期", "金额", "出纳", "备注"],
                      fill=HEADER_FILL_BLUE, align=ALIGN_CENTER)
@@ -154,26 +239,35 @@ def api_reports_export():
         write_total_row(ws, ["合计", "", "", _money(sum(r["total_amount"] for r in data["rows"])), "", ""])
 
     autofit_column_widths(ws)
-    return xlsx_response(wb, f"报表_{rtype}_{month or '全部'}.xlsx")
+    return xlsx_response(wb, f"报表_{rtype}_{tag}.xlsx")
 
 
-def api_reports_data(rtype, month, tenant_id):
+def api_reports_data(rtype, start, end, tenant_id):
     """报表统一数据源（F4）：展示 /api/reports 与导出 /api/reports/export 共用此函数取数，
-    保证页面看到的与导出的 Excel/PDF 口径一致。未知类型返回 None，由调用方提示。"""
+    保证页面看到的与导出的 Excel/PDF 口径一致。
+
+    起止年月（含两端）对四类报表统一生效，按各自的归属年月字段过滤：
+    monthly / tenant_detail → month，payment_stat → charge_month，settlement → settle_month。
+    两端都空时不做过滤（全量）；只有一端有值时另一端为开放边界。
+    未知类型返回 None，由调用方提示。
+    """
     if rtype == "monthly":
-        rows = wd.list_charges(month)[0]
+        rows = wd.list_charges()[0]
     elif rtype == "tenant_detail":
         rows = wd.list_charges(tenant_id=parse_int(tenant_id))[0]
     elif rtype == "payment_stat":
-        rows = wd.list_payments(month=month)[0]
+        rows = wd.list_payments()[0]
     elif rtype == "settlement":
-        rows = wd.list_settlements(month)[0]
+        rows = wd.list_settlements()[0]
     else:
         return None
+    if start or end:
+        field = _MONTH_FIELD[rtype]
+        rows = [r for r in rows if _in_month_range(_row_month(r, field), start, end)]
     return {"rows": rows}
 
 
-def _report_pdf(rtype, data, month):
+def _report_pdf(rtype, data, label):
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib import colors
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
@@ -199,7 +293,7 @@ def _report_pdf(rtype, data, month):
 
 
     if rtype == "monthly":
-        title = f"月度水电费报表（{month}）"
+        title = f"月度水电费报表（{label}）"
         headers = ["序号", "月份", "租户名称", "租户类型", "水费(元)", "电费(元)", "总费用(元)", "已收(元)", "状态"]
         body = [[P(i), P(r["month"]),
                  P(r["tenant_name"]), P(r["tenant_type"] or ""),
@@ -212,7 +306,7 @@ def _report_pdf(rtype, data, month):
                      str(_money(sum(r["total_charge"] for r in data["rows"]))),
                      str(_money(sum(r["paid_amount"] for r in data["rows"]))), ""])
     elif rtype == "tenant_detail":
-        title = "租户费用明细"
+        title = f"租户费用明细（{label}）"
         headers = ["序号", "月份", "租户名称", "用水量(吨)", "水费(元)", "用电量(度)", "电费(元)", "总费用(元)", "已收(元)", "状态"]
         body = [[P(i), P(r["month"]),
                  P(r["tenant_name"]), P(r["water_usage"]),
@@ -225,7 +319,7 @@ def _report_pdf(rtype, data, month):
                      str(_money(sum(r["total_charge"] for r in data["rows"]))),
                      str(_money(sum(r["paid_amount"] for r in data["rows"]))), ""])
     elif rtype == "payment_stat":
-        title = f"收费统计报表（{month or '全部'}）"
+        title = f"收费统计报表（{label}）"
         headers = ["序号", "费用月份", "收费日期", "租户名称", "金额(元)", "收费方式", "收费人"]
         body = [[P(i), P(r["charge_month"]),
                  P(r["payment_date"]), P(r["tenant_name"]),
@@ -233,7 +327,7 @@ def _report_pdf(rtype, data, month):
                  P(r["payer"])] for i, r in enumerate(data["rows"], 1)]
         body.append(["合计", "", "", "", str(_money(sum(r["amount"] for r in data["rows"]))), "", ""])
     else:
-        title = "结算报表"
+        title = f"结算报表（{label}）"
         headers = ["序号", "结算月份", "结算日期", "金额(元)", "出纳", "备注"]
         body = [[P(i), P(r["settle_month"]),
                  P(r["settle_date"]), P(r["total_amount"]),

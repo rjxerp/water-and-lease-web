@@ -77,6 +77,7 @@ body { background: var(--bg); font-family: "宋体", SimSun, "Microsoft YaHei", 
 .f-field { display: flex; flex-direction: column; gap: 6px; }
 .f-field label { font-size: 13px; color: var(--text-secondary,#4B5563); }
 .f-input { height: 34px; border: 1px solid var(--border-strong,#D1D5DB); border-radius: 8px; padding: 0 10px; font-size: 14px; }
+.f-hint { font-size: 12px; color: var(--text-secondary,#6B7280); margin-top: 6px; line-height: 1.5; }
 
 @media print {
   body { background: #fff; }
@@ -92,7 +93,7 @@ body { background: var(--bg); font-family: "宋体", SimSun, "Microsoft YaHei", 
 
 <div class="bar">
   <span class="bar-tip">分组方式</span>
-  <select id="grp" class="input" style="width:180px" onchange="render()">
+  <select id="grp" class="input" style="width:180px" onchange="reloadForGroup()">
     <option value="address">按楼栋 / 地址分组</option>
     <option value="order" selected>按抄表顺序</option>
   </select>
@@ -112,6 +113,7 @@ body { background: var(--bg); font-family: "宋体", SimSun, "Microsoft YaHei", 
       <div class="f-field">
         <label>抄表员</label>
         <input id="f-reader" class="f-input" type="text" placeholder="请输入抄表员姓名">
+        <div class="f-hint">仅作为页眉标注打印，不影响待抄表清单与导出结果。</div>
       </div>
     </div>
     <div class="modal-foot">
@@ -157,16 +159,20 @@ function fmtNum(v) {
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
 }
 
-/* 按地址分组；组内保持「水表→电表→表编号」的抄表顺序 */
+/* 按后端给出的分组标记切块。
+   分组顺序与序号已由后端统一算好（items 带 group_title，且已按表格实际写出顺序排好），
+   此处只负责把连续的同名 group_title 归成一块 —— 不再自行按地址聚合，
+   否则前端重排会与后端序号脱钩（序号列出现跳号 / 非递增）。 */
 function groupItems(items, groupBy) {
   if (groupBy !== 'address') return [{ title: '', rows: items }];
-  const map = new Map(), order = [];
+  const out = [];
+  let cur = null;
   items.forEach(it => {
-    const key = it.address || '（未填地址）';
-    if (!map.has(key)) { map.set(key, []); order.push(key); }
-    map.get(key).push(it);
+    const t = it.group_title || '';
+    if (!cur || cur.title !== t) { cur = { title: t, rows: [] }; out.push(cur); }
+    cur.rows.push(it);
   });
-  return order.map(k => ({ title: k, rows: map.get(k) }));
+  return out;
 }
 
 /* 统计：N 只 / 水 M 只 / 电 K 只（打印页 + Excel 共用） */
@@ -259,9 +265,11 @@ function footHtml(idx, total) {
   </div>`;
 }
 
-function rowHtml(it, seq) {
+function rowHtml(it) {
+  // 序号由**后端**统一编号（it.seq，1..N 跨页连续）——
+  // 前端不再自行累加，避免与 Excel 导出各算一遍而错位。
   return `<tr>
-    <td>${seq}</td>
+    <td>${it.seq}</td>
     <td>${esc(it.meter_no)}</td>
     <td class="a-left">${esc(it.tenant_name)}</td>
     <td>${esc(it.meter_type)}</td>
@@ -273,7 +281,6 @@ function rowHtml(it, seq) {
 }
 
 function pageHtml(page, idx, total, startSeq, isLast, allStats) {
-  let seq = startSeq;
   const pageRows = [];
   const body = page.blocks.map(b => {
     pageRows.push(...b.rows);
@@ -281,7 +288,7 @@ function pageHtml(page, idx, total, startSeq, isLast, allStats) {
     if (b.title) {
       h += `<tr class="grp"><td colspan="${COLS}">${esc(b.title)}（${b.groupTotal} 只）</td></tr>`;
     }
-    h += b.rows.map(it => rowHtml(it, ++seq)).join('');
+    h += b.rows.map(it => rowHtml(it)).join('');
     if (b.hasGroupSummary) {
       // 整组未跨页时，组末加「组小计」行（仅按地址分组才有）
       h += summaryRowHtml(b.rows, 'group');
@@ -313,10 +320,10 @@ function pageHtml(page, idx, total, startSeq, isLast, allStats) {
 function render() {
   const host = document.getElementById('pages');
   if (!ITEMS.length) {
-    host.innerHTML = `<div class="empty">
-      所选周期「${esc(META.basis_label)}」没有可用于生成「上期读数」的抄表记录，无法生成手抄单。<br>
-      请选择其【上一月】已有历史抄表记录的月份（抄表周期）后再试。
-    </div>`;
+    const why = (META.empty_reason === 'no_tenant')
+      ? '没有在册租户（deactivated=0）。<br>请先在「租户管理」中登记在册租户，或调整上方的租户 / 关键字筛选后再试。'
+      : '所选周期往回逐月均未回溯到有值的历史读数，没有可抄表的记录。<br>请选择更早的抄表周期后再试。';
+    host.innerHTML = `<div class="empty">${why}</div>`;
     document.getElementById('bar-total').textContent = '0';
     document.getElementById('bar-pages').textContent = '0';
     return;
@@ -361,6 +368,17 @@ function applyDate() {
   if (dt) META.reading_date = dt;
   document.getElementById('date-modal').style.display = 'none';
   render();
+}
+
+/* 切换分组方式：分组顺序与序号由**后端**统一给出（items 带 group_title 与 seq），
+   前端不再自行重排 —— 故切换分组必须重新向后端取一次数据。
+   同时把弹窗里已填的抄表员 / 抄表日期带上，避免切换后丢失。 */
+function reloadForGroup() {
+  const p = new URLSearchParams(window.location.search);
+  p.set('group', document.getElementById('grp').value);
+  p.set('reader', META.reader || '');
+  p.set('reading_date', META.reading_date || '');
+  window.location = '/readings/handcopy?' + p.toString();
 }
 
 /* 导出当前手抄单为 Excel（A4 纵向、列宽/字体/边框/合并单元格 与打印页一致） */

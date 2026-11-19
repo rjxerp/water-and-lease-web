@@ -82,10 +82,15 @@ LOG_DIR = os.path.join(BASE_DIR, "logs")
 
 # 桌面版原系统数据库（首次启动自动复制，Web 版不依赖它）
 # C2：候选路径改为可配置——优先读 config.json 的 legacy_db_candidates，
-# 否则回退到下列默认路径（不再把特定机器的 K:/ I:/ 路径写死在代码里）。
+# 否则回退到下列默认路径。
+# 2026-11-17：移除了原 K:/ I:/ 两条**特定机器**的绝对路径 —— 换机即失效，
+# 且与本注释自相矛盾。机器专属路径请写进 config.json 的 legacy_db_candidates。
 DEFAULT_LEGACY_DB_CANDIDATES = [
-    r"K:\水电费管理系统 v1.3.5-202608172016\water_electricity.db",
-    r"I:\Python设计作品\水电费管理系统 v1.3.3\water_electricity.db",
+    # 历史来源位置（K 盘那份）：K://水电费管理系统 v1.3.5-202608172016\water_electricity.db
+    # 2026-11-17：原为一条**可执行**的绝对路径候选，因机器专属（换机即失效）
+    # 已改为仅保留历史说明 —— 真正要用的历史库目录名仍完整保留在下面那条
+    # 相对路径候选里（版本号是历史事实，禁止顺手改）。
+    # 若确需从 K 盘那份恢复数据，请手动指定完整路径。
     os.path.join(BASE_DIR, "..", "水电费管理系统 v1.3.5-202608172016", "water_electricity.db"),
 ]
 
@@ -603,13 +608,6 @@ def get_db_dir():
     "按文件名切回默认库"就会解析到外部目录去，直接报"文件不存在"。
     """
     return _canon_path(os.path.join(BASE_DIR, "data"))
-
-
-def get_current_db_dir():
-    """当前正在使用的数据库所在目录（跨目录切换后可能不是 get_db_dir）。"""
-    return os.path.dirname(_canon_path(DB_PATH))
-
-
 def _resolve_db_file(name):
     """把用户传入的库名/路径解析为绝对路径。
 
@@ -1403,12 +1401,18 @@ def list_readings(month="", tenant_id=None, keyword="", page=None, size=None):
 
 
 def list_readings_for_handcopy(month="", tenant_id=None, keyword=""):
-    """手抄单取数：抄表记录 + 租户地址 / 表安装位置，按抄表顺序返回全量。
+    """[已废弃 2026-11-17] 手抄单取数（以「上一月抄表记录」为清单来源）。
 
-    与 list_readings 取数口径一致（月份=抄表周期、租户、租户名/表编号关键字），
-    仅多选 t.address（用于按楼栋分组）与 m.location，且改为「抄表顺序」排序：
-    水表在前、电表在后，同类型内按表编号，便于抄表员按路线依次抄录。
-    不分页——手抄单需要一次性拿到全部待抄记录再做分组分页。
+    ⚠️ 不要再用这个函数。手抄单清单已改为**以租户为源**（在册租户每户 2 条，
+    水/电各一），上期读数则逐月向前回溯补齐 —— 新实现见
+    `core/handcopy_store.build_handcopy_rows()`。
+
+    旧口径的三个问题：
+      1. 清单只含「上个月抄过的表」，本月新增的表会漏掉；
+      2. 上月无任何记录时整张单子出不来；
+      3. 「抄表员」被当作行过滤条件，填个没人用过的名字 → 0 行 + 导出 400。
+
+    保留此函数仅为兼容可能的外部引用；内部已不再调用。
     """
     sql = """SELECT mr.*, m.meter_no, m.meter_type, m.tenant_id AS meter_tenant_id,
                     t.name AS tenant_name, t.type AS tenant_type,
@@ -2334,3 +2338,8 @@ from core.backup_store import (MaintenanceInProgress, in_maintenance, _assert_wr
                                maintenance_mode, _table_counts, backup_database, list_backups,
                                delete_backup, restore_database,
                                reset_database)  # noqa: E402,F401  re-export
+# 手抄单取数层（2026-11-17 新增）：清单以「在册租户」为源，每租户 水/电 各一条；
+# 上期读数逐月向前回溯补齐；「抄表员」仅作页眉标注，不参与任何行过滤。
+from core.handcopy_store import (list_handcopy_tenants,      # noqa: E402,F401  re-export
+                                 list_reading_history_for_handcopy,
+                                 build_handcopy_rows)
