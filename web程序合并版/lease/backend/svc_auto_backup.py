@@ -71,9 +71,9 @@ def auto_backup_worker():
                 ok, msg, path = backup_database(target_dir=target, username="auto")
                 if ok:
                     _save_last_auto_backup(datetime.datetime.now())
-                    print(f"[auto_backup] 自动备份成功: {path}")
+                    log_info(f"[auto_backup] 自动备份成功: {path}")
                 else:
-                    print(f"[auto_backup] 自动备份失败: {msg}")
+                    log_error(f"[auto_backup] 自动备份失败: {msg}")
         except Exception as e:
-            print(f"[auto_backup] 检查异常: {e}")
+            log_error(f"[auto_backup] 检查异常: {e}")
         time.sleep(_AUTO_BACKUP_CHECK_INTERVAL)

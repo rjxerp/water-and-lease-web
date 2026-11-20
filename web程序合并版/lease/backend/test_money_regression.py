@@ -40,26 +40,17 @@ def _cleanup():
 import atexit  # noqa: E402
 atexit.register(_cleanup)
 
-# 只读源：优先正式库，缺失则退回任一可用备份（均只读，不写入）
-_LIVE = os.path.join(BASE, 'Data', 'ZHMY_Contract_SQLite_2026.db')
-_SRC = None
-for _cand in [_LIVE] + [
-    os.path.join(BASE, 'backup', f)
-    for f in sorted(os.listdir(os.path.join(BASE, 'backup')), reverse=True)
-    if f.endswith('.db')
-]:
-    if not os.path.isfile(_cand) or os.path.getsize(_cand) == 0:
-        continue
-    try:
-        _c = sqlite3.connect('file:%s?mode=ro' % _cand.replace('\\', '/'), uri=True)
-        if _c.execute("SELECT COUNT(*) FROM contracts").fetchone()[0] > 0:
-            _SRC = _cand
-            _c.close()
-            break
-        _c.close()
-    except Exception:
-        continue
+# 只读源：统一走 test_support.resolve_source_db()
+#   2026-11-20 修复：原先硬编码 _LIVE = 'Data/ZHMY_Contract_SQLite_2026.db'
+#   —— 本项目的正式库实际叫 '综合贸易-租赁合同.db'，那个路径**根本不存在**，
+#   于是每次都退到 backup/ 里的**测试副产物**（smoke_backup_*/fix_backup_*/…），
+#   拿带测试数据（op1 / webop / 测试笔记）的库当基准 → 断言随残留物变化、时红时绿。
+#   resolve_source_db() 会校验「存在 + 非 0 字节 + 关键表可查」，并优先正式库。
+sys.path.insert(0, os.path.join(BASE, 'backend'))
+from test_support import resolve_source_db  # noqa: E402
 
+_LIVE = os.path.join(BASE, 'Data', 'ZHMY_Contract_SQLite_2026.db')
+_SRC = resolve_source_db(verbose=False)
 if not _SRC:
     print('  [SKIP] 找不到可用的数据库源（正式库与 backup/ 均为空或损坏），本套件跳过')
     sys.exit(0)

@@ -11,7 +11,12 @@ PROJECT = os.path.dirname(BASE)
 sys.path.insert(0, os.path.join(BASE, 'backend'))
 
 # 准备隔离测试库副本（带金额迁移标记，验证转换层）
-TEST_DIR = os.path.join(BASE, '_smoke_test')
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _smoke_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
+# 残留的 config.json / smoke.db 会让下一轮读到别的库、撞 UNIQUE 约束 → 随机红。
+# mkdtemp 每次都是全新目录，天然无残留。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="smoke_test_")
 import atexit
 def _cleanup_test_dir():
     try:  # 先释放连接池里的连接，否则 Windows 下打开的 .db 文件删不掉
@@ -20,7 +25,7 @@ def _cleanup_test_dir():
             try: _du.DatabaseUtils.close_connection(_c)
             except Exception: pass
     except Exception: pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 atexit.register(_cleanup_test_dir)  # T-05：运行结束即清理临时目录
 
 os.makedirs(TEST_DIR, exist_ok=True)
@@ -32,23 +37,32 @@ SRC_DB = os.path.join(PROJECT, 'Data', 'Test_Contract_SQLite.db')
 #   现在改为：先用 test_support 挑一个可用源库，复制到临时目录，
 #   此后所有读写（含 checkpoint）都只发生在副本上。
 sys.path.insert(0, BASE)
-from test_support import resolve_source_db  # noqa: E402
+from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
+
+# 2026-11-20：临时目录已改为 tempfile.mkdtemp（见文件上方）——
+# 每次都是**全新空目录**，天然没有上一轮残留，不需要再 purge。
+# （原先用仓库内 _smoke_test/，残留的旧副本带着 op1 / WEB-TEST-001 …，
+#   且本环境下删除 .db 会被安全删除中间件接管并失败 → 旧副本删不掉/被沿用
+#   → 「创建操作员」撞 UNIQUE(users.username) → 同一个用例时红时绿。
+#   mkdtemp 从根上消除了残留源。）
+os.makedirs(TEST_DIR, exist_ok=True)
 
 _src_path = resolve_source_db()
 if not _src_path:
     print("  [SKIP] 找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
     sys.exit(0)
 TMP_DB = os.path.join(TEST_DIR, 'smoke.db')
-shutil.copy2(_src_path, TMP_DB)
-# 清除目标库可能残留的旧 WAL/SHM（防止与新的主文件 schema 不匹配导致 malformed）
-for _suffix in ("-wal", "-shm"):
-    _stale = TMP_DB + _suffix
-    if os.path.exists(_stale):
-        try:
-            os.remove(_stale)
-        except OSError:
-            # 测试脚本：清理失败不影响断言结果，无需处理。
-            pass
+# 2026-11-20 修复：改用 test_support.make_test_copy（backup API 复制 + 先清残留）。
+# 原先用 shutil.copy2 —— 只复制主文件、**丢掉 -wal 里的数据**，
+# 且删除残留 -wal 时把失败静默吞掉（except OSError: pass）。
+# 结果：上一轮遗留的 -wal 删不掉时，「新主文件 + 旧 -wal」salt 不匹配，
+# SQLite 判库 malformed → 应用侧触发「库损坏修复」→ 副本 admin 密码被重置
+# → 登录 401 → 用例成片失败（已在**未含本次业务改动的基线上复现**，与业务改动无关）。
+# backup API 产出的副本主文件自洽，不依赖 -wal，从根上避免该问题。
+_copy_err = make_test_copy(_src_path, TMP_DB)
+if _copy_err:
+    print("  [ERROR] %s" % _copy_err)
+    sys.exit(1)
 # 副本为 WAL 模式：checkpoint 确保 schema 完整（此处只动副本，安全）
 _check = sqlite3.connect(TMP_DB)
 try:

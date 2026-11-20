@@ -21,8 +21,17 @@ import sqlite3
 BASE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
+from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
 
-TEST_DIR = os.path.join(BASE, "_sec_test")
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _sec_test/。
+#   原因：仓库内目录会被安全删除中间件接管（转回收站），文件被占用时删除失败
+#   且被 ignore_errors 静默吞掉 → 目录里残留上一轮的 config.json / sec.db：
+#     - 残留 config.json 会让本轮读到**指向别的库**的配置；
+#     - 残留 sec.db 让「创建操作员 secop」撞 UNIQUE 约束。
+#   mkdtemp 每次都是全新目录，天然无残留；退出时随系统临时目录一起回收。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="sec_test_")
 import atexit
 
 
@@ -38,7 +47,7 @@ def _cleanup_test_dir():
     except Exception:
         # 测试脚本：清理失败不影响断言结果，无需处理。
         pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 
 
 atexit.register(_cleanup_test_dir)
@@ -48,21 +57,24 @@ SRC_DB = os.path.join(PROJECT, "Data", "Test_Contract_SQLite.db")
 TMP_DB = os.path.join(TEST_DIR, "sec.db")
 # 2026-09-18 加固：先校验可用源库再复制，避免 0 字节/损坏源被 sqlite3 静默当空库
 sys.path.insert(0, BASE)
-from test_support import resolve_source_db  # noqa: E402
 
 _src_path = resolve_source_db()
 if not _src_path:
     print("  [SKIP] 找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
     sys.exit(0)
-shutil.copy2(_src_path, TMP_DB)
-for _suffix in ("-wal", "-shm"):
-    _stale = TMP_DB + _suffix
-    if os.path.exists(_stale):
-        try:
-            os.remove(_stale)
-        except OSError:
-            # 测试脚本：清理失败不影响断言结果，无需处理。
-            pass
+# 2026-11-20 修复：改用 test_support.make_test_copy（backup API 复制 + 先清残留），
+# 与 test_web_api.py 保持一致。
+# shutil.copy2 只搬主文件、丢掉 -wal 里的数据，且与残留旧 -wal 组合会 salt 不匹配
+# → SQLite 判库 malformed → 备份时 integrity_check 失败 → 用例成片失败。
+# 2026-11-20：临时目录已改为 tempfile.mkdtemp（见文件上方）——
+# 每次都是**全新空目录**，天然没有上一轮残留，不需要再 purge。
+# （原先用仓库内 _sec_test/，残留的旧副本带着测试造的数据，且本环境下删除 .db
+#   会被安全删除中间件接管并失败 → 旧副本删不掉/被沿用 → 计数类断言时红时绿。）
+os.makedirs(TEST_DIR, exist_ok=True)
+_copy_err = make_test_copy(_src_path, TMP_DB)
+if _copy_err:
+    print("  [ERROR] %s" % _copy_err)
+    sys.exit(1)
 
 # 重置 admin 密码为 admin（隔离副本）
 import hashlib, base64  # noqa: E402

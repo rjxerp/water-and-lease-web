@@ -63,10 +63,14 @@ def _money_param_indices(query):
             cols = [c.strip().strip('"').strip("'") for c in m.group(2).split(',')]
             vals = [v.strip() for v in m.group(3).split(',')]
             indices = []
-            for i, (col, val) in enumerate(zip(cols, vals)):
+            pos = 0
+            for col, val in zip(cols, vals):
                 # 显式例外优先否决（如 rent_records.monthly_rent 存元，不参与 ×100）
                 if col in money_cols and (tbl, col) not in NON_MONEY_COLUMNS and val.startswith('?'):
-                    indices.append(i)
+                    # 用**参数位置**而不是列序号：VALUES 里含字面量（如 '待审批'）时，
+                    # 列序号与参数位置会错位，换算会落到错误的参数上。
+                    indices.append(pos)
+                pos += len(_re.findall(r'\?', val))
             return indices if indices else None
         m = _re.match(r"^\s*UPDATE\s+[\"\']?([\w_]+)[\"\']?\s+SET\s+(.*?)(?:\s+WHERE\s|\s*$)", q, _re.I | _re.S)
         if m:
@@ -91,24 +95,84 @@ def _money_param_indices(query):
         return None
     return None
 
+def _msg(label, text):
+    """拼接错误文案：label 以 ASCII 结尾时补一个空格，否则紧贴（中文习惯）。
+
+    「金额字段 amount 不能为负数」（列名是 ASCII，需要分隔）
+    「收款金额不能为负数」（纯中文标签，紧贴更自然）
+    """
+    if label and label[-1].isascii() and label[-1].isalnum():
+        return f"{label} {text}"
+    return f"{label}{text}"
+
+
+def _to_number(value, label="金额"):
+    """把金额入参解析为 float（元）。非法入参照 label 抛 ValueError。
+
+    2026-11-20（B-1 修复）：原先金额入参只在 `isinstance(val, (int, float))`
+    时才被处理，字符串金额（'-5000' / '5000'）整体绕过校验与换算 ——
+      ① '-5000' 被 SQLite 类型亲和性转成**负数**真实入库（已实测复现）；
+      ② '5000' 少了 ×100 换算，以「元」的数值写进「分」的列（差 100 倍）。
+    现统一数值化：能转成数字的一律转，转不了的**显式拒绝**。
+    """
+    if isinstance(value, bool):
+        raise ValueError(_msg(label, f"不能是布尔值: {value!r}"))
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            raise ValueError(_msg(label, "不能是空字符串"))
+        try:
+            num = float(s)
+        except (TypeError, ValueError):
+            raise ValueError(_msg(label, f"必须是数字，收到: {value!r}"))
+    elif isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        # Decimal 等数值类型：能转 float 就按数值处理，否则显式拒绝
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(_msg(label, f"必须是数字，收到: {value!r}"))
+    # NaN / Infinity 会污染金额列与汇总报表，一律拒绝
+    if num != num or num in (float('inf'), float('-inf')):
+        raise ValueError(_msg(label, f"不能是 NaN/Infinity，收到: {value!r}"))
+    return num
+
+
+def _money_value_to_cents(value, label="金额字段"):
+    """金额入参 → 分（int）。负数 / 非数字 / bool / NaN 一律拒绝。"""
+    num = _to_number(value, label)
+    if num < 0:
+        raise ValueError(_msg(label, f"不能为负数: {value}"))
+    return int(round(num * 100))
+
+
+def _convert_money_params(params, indices):
+    """按 indices 指定的参数位做 元→分（×100）换算；返回同类型序列。
+
+    与 _validate_write_params 共用 _money_value_to_cents()，保证「换算层」与
+    「校验层」口径一致（不会出现换算放行、校验拦下这类两套标准）。
+    """
+    lst = list(params)
+    for i in indices:
+        if i < len(lst) and lst[i] is not None:
+            lst[i] = _money_value_to_cents(lst[i])
+    return tuple(lst) if isinstance(params, tuple) else lst
+
+
 def _convert_write_params(query, params):
-    """INSERT/UPDATE 写参数：金额列参数 元→分（×100）"""
+    """INSERT/UPDATE 写参数：金额列参数 元→分（×100）
+
+    2026-11-20（B-1 修复）：金额入参一律走 _money_value_to_cents() ——
+    字符串金额（'5000'）也要 ×100 换算；负数 / bool / 非数字直接拒绝。
+    """
     if not params:
         return params
     indices = _money_param_indices(query)
     if not indices:
         return params
     if isinstance(params, (tuple, list)):
-        lst = list(params)
-        for i in indices:
-            if i < len(lst) and lst[i] is not None and isinstance(lst[i], (int, float)):
-                try:
-                    lst[i] = int(round(float(lst[i]) * 100))
-                except (ValueError, TypeError) as e:
-                    # 非数值原样交给 SQLite（类型亲和），行为不变；记 debug 是为了能解释
-                    # "金额列怎么突然不对"这类只能靠线索还原的问题。
-                    log_debug(f"金额列分转换失败，按原值处理: {lst[i]!r} ({e})")
-        return tuple(lst) if isinstance(params, tuple) else lst
+        return _convert_money_params(params, indices)
     # P1-8（2026-09-11）：金额列写入遇到 dict/不支持的参数类型 → 快速失败。
     # 旧逻辑对 dict 静默放行（不做元→分换算），会把「元」当「分」写库造成 100 倍错误，
     # 绝不能静默放过 —— 显式抛错，倒逼调用方改用位置参数。
@@ -121,6 +185,33 @@ DATE_COLUMNS = {
     'contracts': frozenset(['sign_date', 'start_date', 'end_date']),
     'rent_records': frozenset(['receipt_date', 'period_start', 'period_end']),
 }
+
+
+def normalize_amount(value, field_name="金额", allow_none=True):
+    """把用户传入的金额统一成数值（供业务层在进 SQL 前调用）。
+
+    2026-11-20（B-1 修复）：业务层原先直接把 `data.get("amount")` 原样交给 SQL，
+    字符串型金额（'-5000' / '5000' / 'abc'）会一路传到数据层。
+    数据层虽能兜底拦下非法值，但抛出的异常是 Python 原文，不适合直接给用户看。
+    本函数在业务层就把数值化做完，失败时抛**中文可读**的 ValueError。
+
+    返回：
+        成功 → float 值（int 输入也返回 float，语义统一）
+        失败 → raise ValueError("金额字段 xxx 必须是数字，收到: …")
+    """
+    if value is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{field_name}不能为空")
+    if isinstance(value, str) and not value.strip():
+        # 空串视同「未填」：与历史 `data.get(x) or 0` 的行为一致
+        if allow_none:
+            return None
+        raise ValueError(f"{field_name}不能为空")
+    num = _to_number(value, field_name)
+    if num < 0:
+        raise ValueError(f"{field_name}不能为负数: {value}")
+    return num
 
 def _write_column_param_indices(query):
     """解析 INSERT/UPDATE 语句中 (列名, 参数位置0-indexed) 列表；解析失败返回 []"""
@@ -189,9 +280,14 @@ def _validate_write_params(query, params):
             val = params[idx]
             if val is None:
                 continue
-            if money_cols and col in money_cols and isinstance(val, (int, float)) and not isinstance(val, bool):
-                if val < 0:
-                    raise ValueError(f"金额字段 {col} 不能为负数: {val}")
+            if money_cols and _is_money_col(tbl, col):
+                # 2026-11-20（B-1 修复）：原先的判断是
+                #   `isinstance(val, (int, float)) and not isinstance(val, bool)`
+                # 作为**前置条件** —— 字符串型金额（如 '-5000'）会整个跳过校验，
+                # 之后又被 SQLite 的类型亲和性转成负数真实入库（已实测复现）。
+                # 现改为：金额列一律走与换算层（_money_param_indices）同一套数值化判定，
+                # 判定用 _is_money_col()（含 NON_MONEY_COLUMNS 例外），避免两套标准。
+                _money_value_to_cents(val, label=f"金额字段 {col}")
             if date_cols and col in date_cols and isinstance(val, str):
                 s = val.strip()
                 if s:

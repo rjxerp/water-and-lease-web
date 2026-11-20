@@ -113,7 +113,11 @@ App.loadAdjustments = async function (sel) {
           ops.push(`<button class="btn btn-sm btn-primary" data-act="approve">通过</button>`);
           ops.push(`<button class="btn btn-sm btn-danger" data-act="reject">驳回</button>`);
         }
-        ops.push(`<button class="btn btn-sm" data-act="cancel">作废</button>`);
+        // 作废：仅申请人本人（或管理员）有权 —— 后端已按 applicant 校验归属，
+        // 这里同步收敛按钮，避免点了必然被拒。
+        if (isAdmin || (App.user && x.applicant === App.user.username)) {
+          ops.push(`<button class="btn btn-sm" data-act="cancel">作废</button>`);
+        }
       } else if (x.status === "已驳回" && x.reject_reason) {
         ops.push(`<span title="${esc(x.reject_reason)}" style="color:#e74c3c;font-size:12px">驳回:${esc(x.reject_reason)}</span>`);
       }

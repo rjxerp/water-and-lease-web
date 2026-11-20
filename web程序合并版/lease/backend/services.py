@@ -10,6 +10,7 @@ import datetime
 from typing import Optional, List, Tuple
 
 from db_utils import DatabaseUtils
+from db_money_layer import normalize_amount
 
 # 以下业务模块已拆分（2026-11-17）；此处再导出，保证外部既有
 # `services.xxx` 与 `from services import (...)` 两条路径都不破。
@@ -331,6 +332,24 @@ _SQLITE_MAGIC = b"SQLite format 3\x00"
 # 金额单位约定：services 层一律以「元」工作，execute_query 自动完成元↔分转换。
 
 
+def _is_admin(conn, username: str) -> bool:
+    """按 users 表判定账号是否管理员。
+
+    以**库内角色**为准，不采信调用方传入的角色标记 —— 否则任何调用方
+    都能自称管理员来绕过归属校验。
+
+    查不到用户 / 查表失败 → 按「非管理员」处理（失败时收紧权限，而非放宽）。
+    """
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT role FROM users WHERE username=?", (username,))
+        row = cur.fetchone()
+        return bool(row) and str(row[0] or "").strip() == "管理员"
+    except Exception as e:
+        log_warning(f"查询用户角色失败（{username}），按非管理员处理: {e}")
+        return False
+
+
 def _rebuild_schedule_after_delete(conn, contract_no: str, exclude_adjust_id: int):
     """删除已通过调整后重建该合同租金分段（从初始段重放剩余已通过调整）。
 
@@ -445,7 +464,13 @@ def create_rent_adjustment(data: dict, username: str) -> Tuple[bool, str]:
     contract_no = (data.get("contract_no") or "").strip()
     if not contract_no:
         return False, "合同编号不能为空"
-    new_rent = float(data.get("new_monthly_rent") or 0)
+    # 2026-11-20（B-1 修复）：调整后月租先数值化再算数。
+    # 原先 `float(data.get("new_monthly_rent") or 0)` 会把 bool/非法字符串
+    # 静默吞掉（float(True) → 1.0 元），与「bool 必须拒绝」的口径不一致。
+    try:
+        new_rent = normalize_amount(data.get("new_monthly_rent"), "调整后月租")
+    except ValueError as e:
+        return False, str(e)
     effective_date = (data.get("effective_date") or "").strip()
     if not effective_date:
         return False, "生效日期不能为空"
@@ -564,20 +589,32 @@ def approve_rent_adjustment(adjust_id: int, action: str, data: dict, username: s
 
 
 def cancel_rent_adjustment(adjust_id: int, username: str) -> Tuple[bool, str]:
-    """作废调整申请（仅待审批可作废）。"""
+    """作废调整申请（仅待审批可作废；且仅申请人本人或管理员可作废）。
+
+    S-2 归属校验（2026-11-20）：原实现任何登录用户都能作废**他人**提交的
+    调整申请（横向越权）。现按 rent_adjustments.applicant 校验归属：
+      - 申请人本人 → 放行
+      - 管理员     → 放行（管理员有权处置任何待审批单）
+      - 其余       → 拒绝
+    历史数据 applicant 为空的申请单，只能由管理员作废（失败时收紧而非放宽）。
+    """
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
         if not conn:
             return False, "无法获取数据库连接"
         cur = conn.cursor()
-        cur.execute("SELECT status, contract_no FROM rent_adjustments WHERE id=?", (adjust_id,))
+        cur.execute("SELECT status, contract_no, applicant FROM rent_adjustments WHERE id=?", (adjust_id,))
         row = cur.fetchone()
         if not row:
             return False, "调整申请不存在"
-        status, contract_no = row
+        status, contract_no, applicant = row
         if status != "待审批":
             return False, f"仅「待审批」申请可作废，当前状态：{status}"
+        # 归属校验：申请人本人 或 管理员
+        applicant = (applicant or "").strip()
+        if applicant != (username or "").strip() and not _is_admin(conn, username):
+            return False, "只能作废本人提交的调整申请"
         cur.execute("UPDATE rent_adjustments SET status='已作废', approve_time=? WHERE id=?", (_now_str(), adjust_id))
         conn.commit()
         _log_op(username, "租金调整", "作废申请", "成功", f"合同 {contract_no}，申请单 #{adjust_id}")

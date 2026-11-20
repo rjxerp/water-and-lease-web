@@ -10,6 +10,7 @@ import sys
 from datetime import datetime, timedelta
 
 from flask import Flask, session, request, jsonify
+from flask.sessions import SecureCookieSessionInterface
 
 from core import web_data as wd
 from version import APP_VERSION
@@ -43,6 +44,39 @@ try:
     HSTS_MAX_AGE = max(0, int(os.environ.get("HSTS_MAX_AGE", "0") or 0))
 except ValueError:
     HSTS_MAX_AGE = 0
+# CSP 模式（2026-11-20 新增）：report（只报告，默认）| enforce（强制）| off（关闭）
+#   默认 report 的原因：当前模板仍有 15 处内联 <script> + 119 处 on* 事件属性，
+#   直接 enforce 会让页面当场失效。先用 Report-Only 摸清改造点，再切 enforce。
+CSP_MODE = (os.environ.get("CSP_MODE", "") or "report").strip().lower()
+if CSP_MODE not in ("report", "enforce", "off"):
+    CSP_MODE = "report"
+
+# CSP 策略（Report-Only 与 enforce 共用同一条）。
+#   script-src 'self'            —— 只允许同源脚本；**不含 'unsafe-inline'**，
+#                                   这样 Report-Only 才能精确报告出哪些内联脚本需要改造
+#   style-src 'self' 'unsafe-inline' —— 模板有 104 处 style 属性，暂必须放开行内样式
+#   img-src 'self' data:         —— logo 与内嵌图片
+#   object-src 'none'            —— 禁止 <object>/<embed>（含 Flash 类插件）
+#   base-uri 'self'              —— 禁止 <base> 改写相对路径基准
+#   frame-ancestors 'self'       —— 与 X-Frame-Options: SAMEORIGIN 口径一致
+_CSP_DIRECTIVES = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'self'"
+)
+
+
+def _build_csp_header():
+    """构造 CSP 头值；CSP_MODE=off 时返回空串（不下发）。"""
+    if CSP_MODE == "off":
+        return ""
+    return _CSP_DIRECTIVES
 
 # 安全加固（第一批）：显式收紧会话 Cookie 属性
 #   HttpOnly        —— JS 读不到会话 Cookie，降低 XSS 窃取会话的风险（Flask 默认已是 True，显式写出）
@@ -55,7 +89,49 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = (_cookie_secure_env in ("1", "true", "yes", "on")
                                        if _cookie_secure_env else HSTS_MAX_AGE > 0)
+# 会话有效期：12 小时。
+# 2026-11-20 修复：此前**全项目没有任何一处设置 session.permanent = True**，
+# 而 Flask 只有在 session.permanent 为真时才用 PERMANENT_SESSION_LIFETIME 计算过期时间，
+# 也才会给 Cookie 加上 Expires/Max-Age —— 也就是说这个 12 小时配置此前完全没生效
+# （Cookie 是浏览器会话级的，浏览器一关就没了）。
+# 现在登录时（blueprints/views.py）显式设置 session.permanent = True，
+# 登录响应带 Expires/Max-Age，之后每请求自动续期（Flask 默认 SESSION_REFRESH_EACH_REQUEST=True）。
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=12)
+
+
+class _MaxAgeSessionInterface(SecureCookieSessionInterface):
+    """在 Flask 原生会话 Cookie 上补一个 Max-Age 属性。
+
+    为什么需要：Flask 的 save_session 只写 Expires（绝对时间点），
+    而不写 Max-Age（相对存活秒数）。部分浏览器与代理对二者的取舍不一致
+    —— 只认 Max-Age 的会忽略 Expires，只认 Expires 的在系统时钟被调整后会
+    出现"Cookie 已过期但服务端认为仍有效"的错位。两个都写，两边都认。
+
+    Expires 仍由 Flask 按 PERMANENT_SESSION_LIFETIME 计算并保留，
+    Max-Age 与它取同一个时长，二者始终一致。
+    """
+
+    def save_session(self, app, session, response):
+        super().save_session(app, session, response)
+        # 逐个 Set-Cookie 头处理：只动本应用的会话 Cookie
+        name = self.get_cookie_name(app)
+        max_age = int(app.permanent_session_lifetime.total_seconds())
+        cookies = response.headers.getlist("Set-Cookie")
+        changed = False
+        for i, raw in enumerate(cookies):
+            if raw.startswith(name + "=") and "Max-Age=" not in raw:
+                cookies[i] = raw + "; Max-Age=%d" % max_age
+                changed = True
+                break
+        if not changed:
+            return
+        # 重建 Set-Cookie 头（保留其余响应头不变）
+        del response.headers["Set-Cookie"]
+        for raw in cookies:
+            response.headers.add("Set-Cookie", raw)
+
+
+app.session_interface = _MaxAgeSessionInterface()
 
 # 反向代理（TLS 终止在代理上）时必须修正 scheme/host，否则上面的同源校验会拿
 # Origin: https://公网域名 去比 request.host_url = http://127.0.0.1:8088 →
@@ -215,6 +291,25 @@ def _security_headers(resp):
     # 明文站点发这个头会把浏览器永久锁到 https —— 典型的"帮用户把站点搞挂"。
     if HSTS_MAX_AGE > 0:
         resp.headers.setdefault("Strict-Transport-Security", f"max-age={HSTS_MAX_AGE}")
+    # ---- Permissions-Policy（2026-11-20 新增）----
+    # 本系统是内部管理台，用不到地理位置/摄像头/麦克风等高权限 API，
+    # 一律显式禁用 —— 零风险、零副作用，万一将来被嵌进 iframe 也能少一条攻击面。
+    resp.headers.setdefault(
+        "Permissions-Policy",
+        "geolocation=(), camera=(), microphone=(), payment=(), usb=(), midi=()",
+    )
+    # ---- CSP（2026-11-20 新增，默认只报告不阻断）----
+    # 现状：water 模板含 15 处内联 <script>、119 处 on* 事件属性、104 处 style 属性，
+    #   直接上 enforce 会让页面当场失效。因此先用 **Report-Only** 模式：
+    #   浏览器把违规写进控制台/上报端，**不拦截**页面 —— 用于摸清需要改造的点，
+    #   待内联脚本改为外链或加 nonce 后，再把 CSP_MODE 切到 enforce 转为强制。
+    # 运维可设环境变量 CSP_MODE=report|enforce|off 控制（默认 report）。
+    _csp = _build_csp_header()
+    if _csp:
+        if CSP_MODE == "enforce":
+            resp.headers.setdefault("Content-Security-Policy", _csp)
+        else:
+            resp.headers.setdefault("Content-Security-Policy-Report-Only", _csp)
     return resp
 
 

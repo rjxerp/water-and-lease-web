@@ -23,6 +23,9 @@
   test_renew_delete_reset.py   删除续签新合同 → 复位原合同续签状态回归（2026-09-17）
   test_security_hardening.py   安全加固回归：docs 关闭/CORS/安全头/权限矩阵/路径校验（2026-09-17）
   test_jwt_and_attachment.py   JWT 攻击面 + 合同附件路径穿越回归（2026-11-19 纳入统一入口）
+  test_excel_injection.py      Excel 公式注入（CSV Injection）防护回归（2026-11-20 新增）
+  test_import_limits.py        Excel 导入行数上限 + Pydantic 字段约束回归（2026-11-20 新增）
+  test_db_transactions.py      事务深度计数回归（含「连接对象不能挂属性」反向守卫，2026-11-20 新增）
 
 清单守卫（2026-11-19 新增）：
   跑用例前先比对「ALL_TESTS + EXCLUDED_TESTS」与「磁盘上实际的 test_*.py」，
@@ -37,6 +40,96 @@ import subprocess
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PYTHON = sys.executable
+
+# 并发执行锁（2026-11-20 新增）
+# ---------------------------------------------------------------
+# 背景：本套件会在 lease/backup/ 下造并清理 *_backup_*.db 副产物。
+#   若与另一个进程（例如 _verify_delivery.py 内部会真跑本套件）
+#   **并发**执行，两边会互相删对方的备份文件 → 随机出现
+#   「database is locked」/「用例失败」的**假红**。
+#   我在交付审查中实测踩到过：手动跑 run_tests.py 的同时后台跑
+#   _verify_delivery.py，结果 test_report_contract_stats.py 假失败。
+#
+# 处置：用 O_EXCL 创建一个锁文件，同一时刻只允许一个进程跑本套件。
+#   第二个进程会**等待**（而不是直接失败）—— 交付验证经常要跑两遍。
+#   锁文件带进程号，进程异常退出后残留的锁可自动判定失效。
+LOCK_FILE_NAME = ".run_tests.lock"
+LOCK_WAIT_SECONDS = 900
+
+
+def _acquire_run_lock():
+    """获取执行锁（独占创建锁文件）。返回锁文件路径；失败返回 None。"""
+    lock_path = os.path.join(os.path.dirname(BASE), LOCK_FILE_NAME)
+    deadline = time.time() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(fd, "w") as f:
+                f.write(str(os.getpid()))
+            return lock_path
+        except FileExistsError:
+            # 已有锁：判断持有者是否还活着（进程不存在则锁是残留的）
+            holder = None
+            try:
+                with open(lock_path, "r", encoding="utf-8") as f:
+                    holder = f.read().strip()
+            except OSError:
+                holder = None
+            alive = False
+            if holder and holder.isdigit():
+                try:
+                    os.kill(int(holder), 0)
+                    alive = True
+                except (OSError, ValueError):
+                    alive = False
+            if not alive:
+                # 残留锁（上次进程异常退出）→ 清掉重试
+                if _remove_lock_file(lock_path):
+                    continue
+            if time.time() > deadline:
+                return None
+            print("  ⏳ 另一个测试进程正在运行（PID %s），等待中…" % holder)
+            time.sleep(3)
+        except OSError:
+            return None
+
+
+def _remove_lock_file(lock_path):
+    """删掉锁文件，返回是否确实删掉了。
+
+    为什么要单独一个函数：os.remove 在部分环境下会被安全删除中间件接管
+    （转回收站），失败时抛异常且**文件仍在** —— 锁就永远留在盘上，
+    下一轮 run_tests.py 会一直等一个已经不存在的持有者。
+    这里删除后再确认一次「文件确实不在了」，把「删不掉」如实反馈给调用方。
+
+    删不掉时的退路：用 os.replace 把锁挪到临时名再删 —— replace 走的是
+    原生 rename 路径，不经过回收站，成功率高得多。
+    """
+    try:
+        os.remove(lock_path)
+    except OSError:
+        pass
+    if not os.path.exists(lock_path):
+        return True
+    # 退路：改名后再删
+    tmp_path = lock_path + ".stale"
+    try:
+        os.replace(lock_path, tmp_path)
+    except OSError:
+        return not os.path.exists(lock_path)
+    try:
+        os.remove(tmp_path)
+    except OSError:
+        pass
+    return not os.path.exists(lock_path)
+
+
+def _release_run_lock(lock_path):
+    if not lock_path:
+        return
+    # 删不掉就说明锁还留在盘上 —— 留痕，否则下一轮会一直等一个已死的持有者。
+    if not _remove_lock_file(lock_path):
+        print("  ⚠️ 未能删除执行锁 %s（可能被占用），下轮可能需要人工清理" % lock_path)
 
 # 测试副产物清理范围（2026-11-17 新增）：
 #   用例会在 backend/_*_test/ 下建临时目录（atexit 清理常因 Windows 文件占用失败），
@@ -154,6 +247,30 @@ ALL_TESTS = [
     # 此前漏在清单外 → 统一回归跑不到，安全防线存在缺口；
     # 依赖 httpx2（starlette TestClient），已实测可独立运行并全部通过。
     "test_jwt_and_attachment.py",
+    # Excel 公式注入（CSV Injection）防护回归（2026-11-20 新增）。
+    # 此前 lease 的 build_xlsx 全文无净化，而导出含承租方/备注/身份证号等
+    # 用户可控列 → 以 = + - @ 开头的文本会被 Excel 当公式执行。
+    # 必须登记进清单，否则统一回归跑不到（漏登记会让 check_manifest() 直接退出码 3）。
+    "test_excel_injection.py",
+    # Excel 导入行数上限 + Pydantic 请求模型字段约束（2026-11-20 新增）。
+    # 导入侧：此前 parse_excel_upload 未加 read_only=True 且无行数上限 →
+    #   50MB 的 xlsx 解压后可展开成数百万行，整表驻留内存 → 进程被拖垮。
+    # 模型侧：此前 17 个 Pydantic 请求模型**全部零字段约束**。
+    "test_import_limits.py",
+    # 事务深度计数回归（2026-11-20 新增）。
+    # 此前 db_transactions 里写的是 conn._transaction_depth = 1，而 sqlite3.Connection
+    # 没有 __dict__ → 每次 begin_transaction 第一行就抛 AttributeError，事务机制形同虚设。
+    # 本用例含「连接对象不能挂属性」的反向守卫，防止将来有人改回旧写法。
+    "test_db_transactions.py",
+    # 恢复流程回归（2026-11-20 新增）：旧 WAL 复活旧数据 + 恢复前快照 + 失败不动现库。
+    # 隔离姿势警告：不要用 DatabaseUtils.set_db_path() 切副本 —— get_db_path()
+    # 每次都从 config.json 重读，会把 set_db_path 的设置覆盖掉 → 恢复操作打到正式库。
+    "test_restore_database.py",
+    # 业务字段长度 / 数值上限回归（2026-11-20 新增）。
+    # 此前 svc_contracts / svc_master_data / svc_notes / svc_rents 里只有「不能为空」，
+    # data: dict 内的 25+ 个字段零上限 → 任意长度文本与任意大小金额都能入库。
+    # 含 AST 结构断言：8 类 svc 入口必须真的接上 validate_*（不依赖源码字面文本）。
+    "test_field_validation.py",
 ]
 
 # 有意**排除**在 ALL_TESTS 之外的用例 —— 这不是遗漏，各自原因如下。
@@ -234,6 +351,20 @@ def main():
         return 3
     print("✅ 用例清单完整：" + _detail)
 
+    # ---- 并发执行锁（2026-11-20）----
+    # 与 _verify_delivery.py 并发跑会互相删 lease/backup/ 下的副产物 → 假红。
+    _lock = _acquire_run_lock()
+    if not _lock:
+        print("\n❌ 等待另一个测试进程超时（%d 秒），本次放弃执行。" % LOCK_WAIT_SECONDS)
+        return 4
+    try:
+        return _run_selected(selected)
+    finally:
+        _release_run_lock(_lock)
+
+
+def _run_selected(selected):
+    """真正跑用例（由 main() 在持有执行锁后调用）。"""
     failed = []
     missing = []
     for t in selected:
@@ -244,12 +375,31 @@ def main():
             continue
         print(f"\n▶ 运行 {t} ...")
         start = time.time()
-        proc = subprocess.run([PYTHON, path], cwd=BASE)
+        # 用例输出落盘再回显：Windows 上子进程 stdout 与父进程 stdout 是两个
+        # 句柄，交错时序不可靠；失败用例的输出若没落盘，事后根本无法定位。
+        _log_path = os.path.join(BASE, ".run_tests_last_case.log")
+        try:
+            with open(_log_path, "w", encoding="utf-8", errors="replace") as _lf:
+                proc = subprocess.run([PYTHON, path], cwd=BASE,
+                                      stdout=_lf, stderr=subprocess.STDOUT)
+        except OSError:
+            proc = subprocess.run([PYTHON, path], cwd=BASE)
         cost = time.time() - start
         if proc.returncode == 0:
             print(f"✅ {t} 通过 ({cost:.1f}s)")
         else:
             print(f"❌ {t} 失败 (exit={proc.returncode}, {cost:.1f}s)")
+            # 把该用例的完整输出回显到父进程 stdout —— 否则失败原因会随
+            # 子进程句柄关闭而丢失，事后无从查起。
+            try:
+                with open(_log_path, "r", encoding="utf-8", errors="replace") as _lf:
+                    _out = _lf.read()
+                if _out.strip():
+                    print(f"---- {t} 输出开始 ----")
+                    print(_out.rstrip())
+                    print(f"---- {t} 输出结束 ----")
+            except OSError:
+                pass
             failed.append(t)
 
     # 统一清理本轮测试产生的副产物（2026-11-17 新增）。

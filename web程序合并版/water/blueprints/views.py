@@ -4,7 +4,8 @@
 from flask import Blueprint, request, session, render_template, redirect, url_for
 
 from core import web_data as wd
-from core.helpers import login_required, admin_required, current_username, client_ip
+from core.helpers import (login_required, admin_required, current_username, client_ip,
+                          session_pwd_sig, SESSION_PWD_SIG_KEY)
 
 bp = Blueprint("views", __name__)
 
@@ -28,6 +29,14 @@ def login_page():
         # 登录成功：清零该账号维度的失败计数（IP 维度按窗口自然老化）
         wd.reset_login_failure(username, ip)
         session["user"] = {"id": user["id"], "username": user["username"], "role": user["role"]}
+        # B-3：把「口令指纹」写进会话 —— 之后每次请求回查 users 表比对，
+        # 用户改密码 / 被禁用 / 角色被改时，这个旧会话立即失效。
+        session[SESSION_PWD_SIG_KEY] = session_pwd_sig(user["password"])
+        # 2026-11-20：开启「永久会话」，PERMANENT_SESSION_LIFETIME（12 小时）才真正生效 ——
+        # 此前全项目没有任何一处设置 session.permanent，Cookie 一直是浏览器会话级的，
+        # 12 小时有效期形同虚设（浏览器一关就掉线，超时配置也从未生效）。
+        # 设置后登录 Cookie 会带上 Expires/Max-Age，且每次请求自动续期。
+        session.permanent = True
         # S4 + 第一批强化：仍在使用默认弱口令（admin/admin）时，会话里持续保留标记，
         # 仪表盘会一直显示警告条并可一键改密，直到改密成功才由 /api/profile/password 清除。
         if username == "admin" and password == "admin":

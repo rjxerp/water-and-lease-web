@@ -156,6 +156,33 @@ def get_user_by_username(username):
     return _wd.fetch_one("SELECT * FROM users WHERE username = ?", (username,))
 
 
+def get_user_by_id(user_id):
+    """按主键取用户行（会话有效性校验用）。
+
+    走 users 表主键索引（id INTEGER PRIMARY KEY），不是全表扫描 ——
+    这条查询每个已登录请求都要跑一次，索引命中是它能上线的前提。
+
+    返回 None 表示「库里没有这一行」（账号被删除）；查询异常向上抛，
+    由调用方区分「账号没了」与「数据库暂时读不出来」——两者的处置不同。
+    """
+    return _wd.fetch_one(
+        "SELECT id, username, role, status, password FROM users WHERE id = ?",
+        (user_id,))
+
+
+def password_signature(password_hash):
+    """口令哈希的轻量签名（对齐 lease 侧 auth._password_signature 的做法）。
+
+    只取 sha256 前 16 位十六进制：会话里放的是**摘要**而非哈希本身，
+    拿到会话 Cookie 也无法反推口令哈希。
+    """
+    import hashlib
+    try:
+        return hashlib.sha256(str(password_hash or "").encode("utf-8")).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
 def verify_user(username, password):
     """验证登录：bcrypt 校验；兼容纯文本密码（老库）"""
     user = get_user_by_username(username)

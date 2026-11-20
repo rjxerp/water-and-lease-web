@@ -252,7 +252,14 @@ async function submitPwd() {
   btn.disabled = false;
   if (!r.ok) return show(r.msg || '修改失败', true);
   closePwdModal();
-  toast('密码修改成功');
   const banner = $('#weak-pwd-banner');
   if (banner) banner.remove();   // 弱口令警告条：改密成功后立即移除
+  // 2026-11-20：改密后服务端已清空当前会话（口令指纹随密码一起变了，
+  // 旧会话留着等于给了别人一把"不用输密码"的钥匙）→ 必须重新登录。
+  if (r.relogin) {
+    toast('密码修改成功，请重新登录');
+    setTimeout(() => { window.location = '/login'; }, 800);
+    return;
+  }
+  toast('密码修改成功');
 }

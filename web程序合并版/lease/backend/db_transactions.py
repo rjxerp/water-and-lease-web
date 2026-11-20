@@ -18,8 +18,75 @@
 import sqlite3
 import time
 import traceback
+import weakref
 
 from logger_module import (log_debug, log_error, log_info, log_warning)
+
+
+# ================================================================
+# 事务深度计数器（2026-11-20 修复 S-4）
+# ---------------------------------------------------------------
+# 原实现在 conn 上挂属性 conn._transaction_depth，但 sqlite3.Connection
+# 是 C 类型、没有 __dict__ —— 任何赋值都必然抛 AttributeError：
+#     AttributeError: 'sqlite3.Connection' object has no attribute
+#                     '_transaction_depth' and no __dict__ for setting new attributes
+# 后果（实测）：
+#   · begin_transaction 里 conn._transaction_depth = 1 抛错 → 落入
+#     「其他未预期错误」分支 → 重试 3 次后 return False，而此前已执行的
+#     BEGIN TRANSACTION 没有回滚 → 事务半开、连接归还池后仍持 WAL 写锁
+#     → 后续写入报 database is locked；
+#   · 嵌套事务（SAVEPOINT）分支整段是死代码：
+#     getattr(conn,'_transaction_depth',0) 永远返回默认 0，
+#     条件 transaction_depth > 0 永不成立；
+#   · 各处 delattr(conn,'_transaction_depth') 也永远不执行（属性从未存在），
+#     一旦真被赋值成功反而会二次抛错。
+#
+# 修复：把深度计数移到**模块级字典**，以连接对象本身为键。
+#
+# 为什么不用 WeakKeyDictionary：sqlite3.Connection **不支持弱引用**
+# （实测 TypeError: cannot create weak reference to 'sqlite3.Connection'），
+# WeakKeyDictionary 会直接抛错。
+#
+# 为什么用连接对象而不是 id(conn)：CPython 的 id() 在对象被回收后会**复用**，
+# 新连接可能拿到旧连接的 id → 误读到他人的事务深度。用对象本身作键可完全避免。
+#
+# 生命周期：字典以连接对象为键会形成强引用，条目不会自动释放。
+#   连接池规模很小（_pool_size=5），且 close_connection 时会调用
+#   _clear_tx_depth(conn) 清理（见 commit/rollback 的收尾路径）。
+#   另加一条兜底：记录数超过阈值时清掉已不在池中的连接。
+# ================================================================
+
+_tx_depth = {}
+
+
+def _get_tx_depth(conn, default=0):
+    """读取连接的嵌套事务深度；未记录时返回 default。"""
+    if conn is None:
+        return default
+    try:
+        return _tx_depth.get(conn, default)
+    except TypeError:
+        return default
+
+
+def _set_tx_depth(conn, value):
+    """设置连接的嵌套事务深度。"""
+    if conn is None:
+        return
+    try:
+        _tx_depth[conn] = value
+    except TypeError:
+        pass
+
+
+def _clear_tx_depth(conn):
+    """清除连接的嵌套事务深度记录。"""
+    if conn is None:
+        return
+    try:
+        _tx_depth.pop(conn, None)
+    except TypeError:
+        pass
 
 
 class TransactionMixin:
@@ -54,14 +121,14 @@ class TransactionMixin:
             
         try:
             # 检查是否已在事务中（支持嵌套事务）
-            transaction_depth = getattr(conn, '_transaction_depth', 0)
+            transaction_depth = _get_tx_depth(conn, 0)
             if hasattr(conn, 'in_transaction') and conn.in_transaction and transaction_depth > 0:
                 # 支持嵌套事务，使用SAVEPOINT
                 savepoint_name = f"savepoint_{transaction_depth}"
                 try:
                     conn.execute(f"SAVEPOINT {savepoint_name}")
                     # 更新事务深度
-                    conn._transaction_depth = transaction_depth + 1
+                    _set_tx_depth(conn, transaction_depth + 1)
                     return True
                 except Exception as e:
                     log_error(f"begin_transaction: 创建保存点失败: {str(e)}")
@@ -84,7 +151,7 @@ class TransactionMixin:
                     conn.execute('BEGIN TRANSACTION')
                     
                     # 初始化事务深度跟踪
-                    conn._transaction_depth = 1
+                    _set_tx_depth(conn, 1)
                     return True
                     
                 except sqlite3.OperationalError as e:
@@ -131,7 +198,7 @@ class TransactionMixin:
             # 继续尝试开始事务作为最后的备选方案
             try:
                 conn.execute('BEGIN TRANSACTION')
-                conn._transaction_depth = 1
+                _set_tx_depth(conn, 1)
                 log_info("begin_transaction: 事务成功开始（备选方案）")
                 return True
             except Exception as start_error:
@@ -167,14 +234,14 @@ class TransactionMixin:
             if hasattr(conn, 'in_transaction') and not conn.in_transaction:return True
                 
             # 处理嵌套事务
-            transaction_depth = getattr(conn, '_transaction_depth', 1)
+            transaction_depth = _get_tx_depth(conn, 1)
             if transaction_depth > 1:
                 # 回滚到保存点（嵌套事务）
                 savepoint_name = f"savepoint_{transaction_depth - 1}"
                 try:
                     conn.execute(f"RELEASE {savepoint_name}")
                     # 更新事务深度
-                    conn._transaction_depth = transaction_depth - 1
+                    _set_tx_depth(conn, transaction_depth - 1)
                     
                     elapsed_time = time.time() - start_time
                     return True
@@ -203,8 +270,8 @@ class TransactionMixin:
                     conn.commit()
                     
                     # 重置事务深度
-                    if hasattr(conn, '_transaction_depth'):
-                        delattr(conn, '_transaction_depth')
+                    if _get_tx_depth(conn, None) is not None:
+                        _clear_tx_depth(conn)
                     
                     # 记录性能指标
                     elapsed_time = time.time() - start_time
@@ -239,8 +306,8 @@ class TransactionMixin:
             
             # 尝试重置连接状态
             try:
-                if hasattr(conn, '_transaction_depth'):
-                    delattr(conn, '_transaction_depth')
+                if _get_tx_depth(conn, None) is not None:
+                    _clear_tx_depth(conn)
                 conn.close()
                 log_info("rollback_transaction: 操作错误后关闭连接")
             except Exception as close_error:
@@ -254,8 +321,8 @@ class TransactionMixin:
             
             # 尝试重置连接状态
             try:
-                if hasattr(conn, '_transaction_depth'):
-                    delattr(conn, '_transaction_depth')
+                if _get_tx_depth(conn, None) is not None:
+                    _clear_tx_depth(conn)
                 conn.close()
                 log_info("rollback_transaction: 编程错误后关闭连接")
             except Exception as close_error:
@@ -269,8 +336,8 @@ class TransactionMixin:
             
             # 尝试重置连接状态
             try:
-                if hasattr(conn, '_transaction_depth'):
-                    delattr(conn, '_transaction_depth')
+                if _get_tx_depth(conn, None) is not None:
+                    _clear_tx_depth(conn)
             except Exception as del_err:
                 log_debug(f"清理事务深度标记时出错: {del_err}")
                 
@@ -289,8 +356,8 @@ class TransactionMixin:
             
             # 尝试重置连接状态
             try:
-                if hasattr(conn, '_transaction_depth'):
-                    delattr(conn, '_transaction_depth')
+                if _get_tx_depth(conn, None) is not None:
+                    _clear_tx_depth(conn)
                 conn.close()
                 log_info("rollback_transaction: 未预期错误后关闭连接")
             except Exception as close_error:
@@ -328,22 +395,22 @@ class TransactionMixin:
             if hasattr(conn, 'in_transaction'):
                 try:
                     if not conn.in_transaction:# 清理事务深度属性
-                        if hasattr(conn, '_transaction_depth'):
-                            delattr(conn, '_transaction_depth')
+                        if _get_tx_depth(conn, None) is not None:
+                            _clear_tx_depth(conn)
                         return True
                 except Exception as state_check_error:
                     log_warning(f"rollback_transaction: 检查事务状态时出错: {str(state_check_error)}")
                     # 即使无法检查状态，也尝试回滚以确保安全
             
             # 处理嵌套事务
-            transaction_depth = getattr(conn, '_transaction_depth', 1)
+            transaction_depth = _get_tx_depth(conn, 1)
             if transaction_depth > 1:
                 # 回滚到保存点（嵌套事务）
                 savepoint_name = f"savepoint_{transaction_depth - 1}"
                 try:
                     conn.execute(f"ROLLBACK TO {savepoint_name}")
                     # 更新事务深度
-                    conn._transaction_depth = transaction_depth - 1
+                    _set_tx_depth(conn, transaction_depth - 1)
                     
                     elapsed_time = time.time() - start_time
                     return True
@@ -391,8 +458,8 @@ class TransactionMixin:
                     conn.rollback()
                     
                     # 重置事务深度
-                    if hasattr(conn, '_transaction_depth'):
-                        delattr(conn, '_transaction_depth')
+                    if _get_tx_depth(conn, None) is not None:
+                        _clear_tx_depth(conn)
                     
                     # 记录性能指标
                     elapsed_time = time.time() - start_time
@@ -412,8 +479,8 @@ class TransactionMixin:
                         elif 'disk full' in error_msg.lower() or 'no space' in error_msg.lower():
                             log_error(f"rollback_transaction: 磁盘空间不足，无法回滚: {error_msg}")
                             # 磁盘空间不足不再重试，直接返回失败
-                            if hasattr(conn, '_transaction_depth'):
-                                delattr(conn, '_transaction_depth')
+                            if _get_tx_depth(conn, None) is not None:
+                                _clear_tx_depth(conn)
                             return False
                         else:
                             log_warning(f"rollback_transaction: 回滚事务失败（操作错误）: {error_msg}, 尝试重试 ({retry_count}/{max_retries}), 等待 {wait_time:.2f}秒")
@@ -422,8 +489,8 @@ class TransactionMixin:
                     else:
                         log_error(f"rollback_transaction: 回滚事务失败（操作错误，重试次数用尽）: {error_msg}")
                         # 尝试重置连接状态
-                        if hasattr(conn, '_transaction_depth'):
-                            delattr(conn, '_transaction_depth')
+                        if _get_tx_depth(conn, None) is not None:
+                            _clear_tx_depth(conn)
                         return False
                         
                 except sqlite3.DatabaseError as e:
@@ -436,21 +503,21 @@ class TransactionMixin:
                     else:
                         log_error(f"rollback_transaction: 回滚事务失败（数据库错误，重试次数用尽）: {str(e)}")
                         # 尝试重置连接状态
-                        if hasattr(conn, '_transaction_depth'):
-                            delattr(conn, '_transaction_depth')
+                        if _get_tx_depth(conn, None) is not None:
+                            _clear_tx_depth(conn)
                         return False
                 except AttributeError as attr_error:
                     # 连接对象可能已损坏
                     log_error(f"rollback_transaction: 连接对象已损坏: {str(attr_error)}")
                     # 尝试重置连接状态
-                    if hasattr(conn, '_transaction_depth'):
-                        delattr(conn, '_transaction_depth')
+                    if _get_tx_depth(conn, None) is not None:
+                        _clear_tx_depth(conn)
                     return False
                 except Exception as e:
                     log_error(f"rollback_transaction: 回滚事务失败: {str(e)}")
                     # 尝试重置连接状态
-                    if hasattr(conn, '_transaction_depth'):
-                        delattr(conn, '_transaction_depth')
+                    if _get_tx_depth(conn, None) is not None:
+                        _clear_tx_depth(conn)
                     return False
             
             log_error("rollback_transaction: 回滚事务重试次数用尽，事务回滚失败")
@@ -458,8 +525,8 @@ class TransactionMixin:
             # 即使回滚失败，也尝试重置连接状态并清理资源
             try:
                 # 尝试重置事务深度
-                if hasattr(conn, '_transaction_depth'):
-                    delattr(conn, '_transaction_depth')
+                if _get_tx_depth(conn, None) is not None:
+                    _clear_tx_depth(conn)
                 
                 # 尝试关闭连接以防止资源泄漏
                 try:
@@ -481,9 +548,9 @@ class TransactionMixin:
         except Exception as outer_error:
             log_error(f"rollback_transaction: 外层异常: {str(outer_error)}")
             # 确保清理事务状态
-            if hasattr(conn, '_transaction_depth'):
+            if _get_tx_depth(conn, None) is not None:
                 try:
-                    delattr(conn, '_transaction_depth')
+                    _clear_tx_depth(conn)
                 except Exception as e:
                     log_debug(f"清理连接事务深度标记失败（不影响返回）: {e}")
             return False

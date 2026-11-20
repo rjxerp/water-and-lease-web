@@ -2331,7 +2331,8 @@ from core.settings_store import (get_settings, save_settings, get_or_create_secr
                                  _write_secret_file)  # noqa: E402,F401  re-export
 from core.auth_store import (_login_scopes, _login_limit_of, _login_conn, login_lock_status,
                              is_login_locked, register_login_failure, reset_login_failure,
-                             list_users, get_user_by_username, verify_user, create_user,
+                             list_users, get_user_by_username, get_user_by_id,
+                             password_signature, verify_user, create_user,
                              update_user, reset_password, delete_user,
                              change_own_password)  # noqa: E402,F401  re-export
 from core.backup_store import (MaintenanceInProgress, in_maintenance, _assert_writable,

@@ -7,6 +7,10 @@ from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
 from logger_module import log_error, log_info, log_warning, log_debug
+# 2026-11-20：业务字段长度 / 数值上限校验（只依赖标准库，模块级导入不会成环）。
+from svc_validation import (
+    validate_house, validate_tenant, validate_landlord, validate_utility_fee,
+)
 
 # ================================================================ 基础资料
 def list_houses(search: str = "") -> List[dict]:
@@ -38,6 +42,10 @@ def add_house(data: dict, username: str) -> Tuple[bool, str]:
     house_no = (data.get("house_no") or "").strip()
     if not house_no:
         return False, "房屋编号不能为空"
+    # 2026-11-20：字段长度 / 数值上限（此处原先只有「不能为空」）。
+    err = validate_house(data)
+    if err:
+        return False, err
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -69,6 +77,10 @@ def update_house(house_id: int, data: dict, username: str) -> Tuple[bool, str]:
     house_no = (data.get("house_no") or "").strip()
     if not house_no:
         return False, "房屋编号不能为空"
+    # 2026-11-20：字段长度 / 数值上限（表述见 add_house 处的说明）。
+    err = validate_house(data)
+    if err:
+        return False, err
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -141,6 +153,10 @@ def add_tenant(data: dict, username: str) -> Tuple[bool, str]:
     name = (data.get("tenant_name") or "").strip()
     if not name:
         return False, "承租人名称不能为空"
+    # 2026-11-20：字段长度 / 数值上限。
+    err = validate_tenant(data)
+    if err:
+        return False, err
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -169,6 +185,10 @@ def update_tenant(tenant_id: int, data: dict, username: str) -> Tuple[bool, str]
     name = (data.get("tenant_name") or "").strip()
     if not name:
         return False, "承租人名称不能为空"
+    # 2026-11-20：字段长度 / 数值上限。
+    err = validate_tenant(data)
+    if err:
+        return False, err
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -231,6 +251,10 @@ def add_landlord(data: dict, username: str) -> Tuple[bool, str]:
     name = (data.get("landlord_name") or "").strip()
     if not name:
         return False, "出租方（甲方）不能为空"
+    # 2026-11-20：字段长度 / 数值上限。
+    err = validate_landlord(data)
+    if err:
+        return False, err
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -262,6 +286,10 @@ def update_landlord(landlord_id: int, data: dict, username: str) -> Tuple[bool, 
     name = (data.get("landlord_name") or "").strip()
     if not name:
         return False, "出租方（甲方）不能为空"
+    # 2026-11-20：字段长度 / 数值上限。
+    err = validate_landlord(data)
+    if err:
+        return False, err
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -331,6 +359,10 @@ def add_utility_fee(data: dict, username: str) -> Tuple[bool, str]:
         return False, "房屋类型不能为空"
     if house_type == "全部":
         return False, "不能选择'全部'作为房屋类型"
+    # 2026-11-20：字段长度 / 数值上限（非负校验仍在下方，文案不改）。
+    err = validate_utility_fee(data)
+    if err:
+        return False, err
     try:
         water_fee = float(data.get("water_fee") or 0)
         electricity_fee = float(data.get("electricity_fee") or 0)
@@ -363,6 +395,10 @@ def add_utility_fee(data: dict, username: str) -> Tuple[bool, str]:
 def update_utility_fee(fee_id: int, data: dict, username: str) -> Tuple[bool, str]:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _log_op
+    # 2026-11-20：字段长度 / 数值上限（非负校验仍在下方，文案不改）。
+    err = validate_utility_fee(data)
+    if err:
+        return False, err
     try:
         water_fee = float(data.get("water_fee") or 0)
         electricity_fee = float(data.get("electricity_fee") or 0)

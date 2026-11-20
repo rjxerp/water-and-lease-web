@@ -25,12 +25,40 @@
     tmp = copy_to_temp(src, "mycase.db")   # 拿到隔离副本
 """
 import os
+import shutil
 import sqlite3
 import tempfile
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(BASE)
 DATA_DIR = os.path.join(PROJECT, "Data")
+
+
+def setup_test_secret():
+    """给测试进程设一个固定的 JWT 签名密钥（环境变量），返回该密钥。
+
+    为什么必须显式设（2026-11-20 定位到的随机红根因）：
+      auth.py 的密钥来源优先级是 环境变量 > 独立密钥文件(.lease_secret) > config.json。
+      测试用例把 LEASE_CONFIG_PATH 指向临时目录，密钥文件也就落在**临时目录**里
+      —— 而临时目录会被清理。于是：
+        - 上轮残留存在 → 本轮读得到 → 正常；
+        - 残留被清掉 → auth 导入时无密钥可读 → 直接抛 RuntimeError
+          「JWT 签名密钥未配置」→ **整个用例在 import 阶段就没了，连输出都没有**。
+      显式设环境变量后，密钥来源与临时目录的清理彻底解耦，行为确定。
+
+    固定值而非随机值：同一轮里多个用例各自独立进程，用固定值不影响隔离性，
+    反而让「登录 token 过期」这类断言可复现。
+    """
+    key = os.environ.get("LEASE_WEB_SECRET")
+    if not key:
+        key = "test-only-lease-jwt-secret-key-0123456789abcdef"
+        os.environ["LEASE_WEB_SECRET"] = key
+    return key
+
+
+# 模块导入即生效：所有用例都 import test_support，密钥在 auth 被导入前就位，
+# 不用每个用例各写一遍（漏写一个就随机红）。
+setup_test_secret()
 
 
 def _find_live_db():
@@ -103,6 +131,20 @@ def _is_db_like(name):
     return name.endswith(".db") or ".db.backup_" in name
 
 
+def _live_db_backup_prefix():
+    """正式库备份应有的文件名前缀：<正式库名>_backup_
+
+    备份文件的库名来自「做备份时连的是哪个库」：
+      - 正式库运行时 → "综合贸易-租赁合同_backup_<时间戳>.db"
+      - 测试用例运行时 → "smoke_backup_" / "fix_backup_" / "sec_backup_" 等
+    只有与正式库同名的备份才配当源库；测试副本的备份里留着测试造的
+    数据（op1 / webop / 测试笔记…），被当成源库会让后续用例撞 UNIQUE 约束，
+    表现为**随机红**（正式库恰好不可用的那一次才会发生）。
+    """
+    stem = os.path.splitext(os.path.basename(LIVE_DB))[0]
+    return stem + "_backup_"
+
+
 def candidate_sources():
     """候选只读源库，按优先级：正式库 → Data/ 内其它库与备份（新→旧）→ backup/ → auto_backup/"""
     out = [LIVE_DB]
@@ -120,11 +162,14 @@ def candidate_sources():
                 pass
         pairs.sort(reverse=True)
         out.extend(p for _, p in pairs)
+    # backup/ 与 auto_backup/ 里只认「正式库自己的备份」——
+    # 测试用例留下的副产物备份（smoke_backup_*/fix_backup_*/…）不是源库。
+    prefix = _live_db_backup_prefix()
     for sub in ("backup", "auto_backup"):
         d = os.path.join(PROJECT, sub)
         if os.path.isdir(d):
             files = sorted((f for f in os.listdir(d) if _is_db_like(f)), reverse=True)
-            out.extend(os.path.join(d, f) for f in files)
+            out.extend(os.path.join(d, f) for f in files if f.startswith(prefix))
     # 去重保序
     seen, uniq = set(), []
     for p in out:
@@ -148,6 +193,75 @@ def resolve_source_db(verbose=True):
         print("  [SKIP] 找不到可用数据库源，本套件跳过。已尝试:")
         for t in tried[:8]:
             print("         -", t)
+    return None
+
+
+def purge_test_dir(path):
+    """清空测试临时目录里的内容（保留目录本身），返回未能删除的文件数。
+
+    为什么不用 shutil.rmtree（2026-11-20 定位到的随机红根因）：
+      shutil.rmtree 在部分环境下会被安全删除中间件接管（转回收站），
+      失败时 ignore_errors=True 会把它**静默吞掉** —— 目录留着、旧数据留着，
+      下一轮跑同一用例时：
+        - 旧 contracts 行还在 → UNIQUE constraint failed: contracts.contract_no；
+        - 旧笔记/用户还在 → 计数断言偏大；
+        表现为「同一个用例时红时绿」，且极难定位。
+      逐文件 os.remove 走的是单文件删除路径，成功率高得多；
+      删不掉的（仍被占用）如实计数返回，让用例能明确知道「环境不干净」。
+    """
+    failed = 0
+    if not os.path.isdir(path):
+        return failed
+    for root, dirs, files in os.walk(path, topdown=False):
+        for name in files:
+            try:
+                os.remove(os.path.join(root, name))
+            except OSError:
+                failed += 1
+        for name in dirs:
+            try:
+                os.rmdir(os.path.join(root, name))
+            except OSError:
+                failed += 1
+    return failed
+
+
+def make_test_copy(src, dst):
+    """把源库复制成**全新**的测试副本 dst（原子替换，不复用上轮残留）。
+
+    为什么要这个函数（2026-11-20 定位到的三个随机红根因）：
+      1. **不能只用 shutil.copy2**：它只搬主文件、丢掉 -wal 里已提交的数据；
+         且「新主文件 + 残留旧 -wal」的组合 salt 不匹配，SQLite 判库 malformed
+         → 备份时 integrity_check 报 "wrong # of entries in index ..." → 用例成片失败。
+         backup API 产出的副本主文件自洽，不依赖 -wal。
+      2. **必须先删旧副本**：上轮残留的 db 文件会让 create_empty_database
+         触发「目标库已存在，拒绝覆盖」→ 副本初始化失败 → 登录 401 → 全套红。
+      3. **删不掉要区分「已不存在」**：SQLite 关闭最后一个连接时会自己删掉
+         -wal/-shm，可能正好发生在 exists() 与 remove() 之间；此时目标状态
+         （文件不存在）已达成，不该判失败。
+
+    返回 None（成功）或一条错误描述（失败）。
+    """
+    for suffix in ("", "-wal", "-shm"):
+        p = dst + suffix
+        if not os.path.exists(p):
+            continue
+        try:
+            os.remove(p)
+        except OSError as e:
+            if os.path.exists(p):
+                return "无法删除残留 %s（%s）；请关闭占用该文件的进程后重跑本用例。" % (p, e)
+    src_conn = dst_conn = None
+    try:
+        src_conn = sqlite3.connect(src)
+        dst_conn = sqlite3.connect(dst)
+        with dst_conn:
+            src_conn.backup(dst_conn)
+    finally:
+        if src_conn is not None:
+            src_conn.close()
+        if dst_conn is not None:
+            dst_conn.close()
     return None
 
 

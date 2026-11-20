@@ -13,7 +13,8 @@
   - 方法体**原样搬运**，不改逻辑。
 """
 
-from db_money_layer import (MoneyCursor, _convert_write_params, _money_param_indices, _validate_write_params)
+from db_money_layer import (MoneyCursor, _convert_write_params, _convert_money_params,
+                           _money_param_indices, _validate_write_params)
 
 import sqlite3
 import time
@@ -100,13 +101,15 @@ class QueryMixin:
         last_error = None
         query_type = "未知"
         
+        # 写路径参数校验（P2：金额拒绝负数、日期校验 YYYY-MM-DD，防非法输入写入）
+        # 先校验**原始入参**：报出的值与用户输入一致（不掺 ×100 后的分值），
+        # 且能拦下换算后被抹平的小额负数（如 -0.001 元 → ×100 后成 0 分）。
+        _validate_write_params(query, params)
         # 金额写参数转换（元→分），循环外执行一次避免重试时二次转换
         # 仅当数据库已执行金额迁移（schema_meta 标记）时启用，未迁移库保持原行为
         converted_params = None
         if DatabaseUtils._check_money_migrated(conn):
             converted_params = _convert_write_params(query, params)
-        # 写路径参数校验（P2：金额拒绝负数、日期校验 YYYY-MM-DD，防非法输入写入）
-        _validate_write_params(query, converted_params if converted_params is not None else params)
         
         # 提取查询类型（用于日志记录）
         try:
@@ -390,33 +393,20 @@ class QueryMixin:
                 log_warning(f"execute_batch: 参数{i+1}验证失败，跳过: {str(val_error)}")
                 invalid_count += 1
         
-        # 金额写参数转换（元→分），仅对金额表 INSERT/UPDATE 生效且数据库已迁移
+        # 写路径参数校验（P2：金额拒绝负数、日期校验 YYYY-MM-DD）
+        # + 金额写参数转换（元→分），仅对金额表 INSERT/UPDATE 生效且数据库已迁移
+        # 逐行「先校验后换算」：非法行（负数 / bool / 非数字金额）整条跳过并计数，
+        # 避免坏数据入库；换算只在校验通过后进行（口径与单条写路径完全一致）。
         money_indices = None
         if DatabaseUtils._check_money_migrated(conn):
             money_indices = _money_param_indices(query)
-        if money_indices:
-            converted = []
-            for p in validated_params:
-                if isinstance(p, (tuple, list)):
-                    lst = list(p)
-                    for i in money_indices:
-                        if i < len(lst) and lst[i] is not None and isinstance(lst[i], (int, float)):
-                            try:
-                                lst[i] = int(round(float(lst[i]) * 100))
-                            except (ValueError, TypeError) as e:
-                                log_debug(f"execute_batch 金额列分转换失败，按原值处理: {lst[i]!r} ({e})")
-                    converted.append(tuple(lst) if isinstance(p, tuple) else lst)
-                else:
-                    converted.append(p)
-            validated_params = converted
-        
-        # 写路径参数校验（P2：金额拒绝负数、日期校验 YYYY-MM-DD）
-        # 非法参数整条跳过并计数，避免坏数据入库
         batch_invalid = 0
         final_params = []
         for p in validated_params:
             try:
                 _validate_write_params(query, p)
+                if money_indices and isinstance(p, (tuple, list)):
+                    p = _convert_money_params(p, money_indices)
                 final_params.append(p)
             except ValueError as ve:
                 batch_invalid += 1

@@ -13,7 +13,7 @@ import datetime
 from urllib.parse import quote
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Literal
 
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
@@ -26,7 +26,7 @@ from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from config_utils import ConfigManager
 from db_utils import DatabaseUtils
@@ -37,6 +37,8 @@ from version import APP_NAME, APP_VERSION
 import auth
 import services
 import excel_utils
+# 安全响应头策略（Permissions-Policy + CSP）独立成模块，见 security_headers.py
+from security_headers import apply_security_headers
 
 
 # 导入接口大小上限（P1-5，2026-09-11）：Excel 导入 50MB，与附件上传 100MB 对齐收紧
@@ -62,6 +64,22 @@ def _check_import_size(raw: bytes) -> None:
     """导入文件大小兜底，防止超大文件打满内存"""
     if raw and len(raw) > IMPORT_MAX_BYTES:
         raise HTTPException(status_code=400, detail="导入文件超过 50MB 上限，请拆分后再导入")
+
+
+def _parse_import_excel(raw: bytes) -> tuple:
+    """解析导入的 xlsx，把「行数超限」与「其它解析错误」区分开。
+
+    2026-11-20：excel_utils.parse_excel_upload 现在带行数上限（MAX_IMPORT_ROWS），
+    超限抛 ImportTooLargeError。若一律按「Excel 解析失败: ...」返回，
+    用户会看到技术性前缀而不知道该怎么做 —— 所以超限单独给可操作的中文提示
+    （告诉用户拆分成几批导）。
+    """
+    try:
+        return excel_utils.parse_excel_upload(raw)
+    except excel_utils.ImportTooLargeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Excel 解析失败: {str(e)}")
 
 
 def _validate_new_db_path(path: str) -> Optional[str]:
@@ -216,30 +234,54 @@ except ValueError:
 @app.middleware("http")
 async def _security_headers(request, call_next):
     response = await call_next(request)
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-    response.headers.setdefault("Referrer-Policy", "same-origin")
+    # 策略细节集中在 security_headers 模块（含 Permissions-Policy 与 CSP），
+    # 这里只调一行 —— 避免把策略堆进路由文件，也便于 water 侧保持同一口径。
+    #   CSP 默认 **Report-Only**（只报告不阻断）：当前前端仍有大量内联脚本与
+    #   on* 事件属性，直接强制会让页面失效；改造完内联脚本后设 CSP_MODE=enforce 即可切强制。
+    apply_security_headers(response)
     if HSTS_MAX_AGE > 0:
         response.headers.setdefault("Strict-Transport-Security", f"max-age={HSTS_MAX_AGE}")
     return response
 
 
 # ---------------------------------------------------------------- 请求模型
+# 字段约束（2026-11-20 新增）：此前 17 个模型**全部零约束** —— 任何长度、任何内容
+# 都能进到业务层。给请求模型加长度上限，是把「输入不可信」挡在第一道门。
+#
+# 两条取舍（重要，改前先想清楚）：
+#   ① 只加 max_length，**不加 min_length**。
+#      加了 min_length 后，空串会被 Pydantic 拦下并返回 **422**，
+#      而既有接口约定的是 **400**（业务校验）或 **401**（认证失败）。
+#      用例 test_fix_regression.py 明确断言「短密码被拒 400 且提示含 8」——
+#      那个校验在 auth.validate_password_strength 里做，返回 400 + 中文提示，
+#      语义比 Pydantic 的 422 更准确。所以密码/用户名的「非空/强度」交给业务层，
+#      Pydantic 只负责「太长」这一类硬上限。
+#   ② 不给自由 dict（data: dict）加约束 —— 里面的字段结构各异，
+#      在模型上写死会误伤；那些字段由各自的 svc 层校验（见 svc_validation）。
+#
+# 长度上限取值口径与 water 侧一致（water/core/web_data.py: MAX_TEXT_LEN=255 /
+# MAX_LONG_TEXT_LEN=1000）；密码上限 128 字节是 lease 侧的既有约定（water 是 72）。
+_MAX_TEXT = 255
+_MAX_LONG = 1000
+_MAX_PATH = 1024
+_MAX_PWD = 128
+
+
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=_MAX_PWD)
 
 
 class ChangePasswordRequest(BaseModel):
-    old_password: str
-    new_password: str
+    old_password: str = Field(max_length=_MAX_PWD)
+    new_password: str = Field(max_length=_MAX_PWD)
 
 
 class UserRequest(BaseModel):
-    username: Optional[str] = None
-    password: Optional[str] = None
-    role: Optional[str] = None
-    new_password: Optional[str] = None
+    username: Optional[str] = Field(default=None, max_length=64)
+    password: Optional[str] = Field(default=None, max_length=_MAX_PWD)
+    role: Optional[str] = Field(default=None, max_length=32)
+    new_password: Optional[str] = Field(default=None, max_length=_MAX_PWD)
 
 
 class ContractRequest(BaseModel):
@@ -267,9 +309,9 @@ class UtilityFeeRequest(BaseModel):
 
 
 class NoteRequest(BaseModel):
-    note_id: Optional[int] = None
-    note_name: str
-    content: str = ""
+    note_id: Optional[int] = Field(default=None, ge=1)
+    note_name: str = Field(max_length=_MAX_TEXT)
+    content: str = Field(default="", max_length=_MAX_LONG)
 
 
 class SettingsRequest(BaseModel):
@@ -277,20 +319,20 @@ class SettingsRequest(BaseModel):
 
 
 class RestoreRequest(BaseModel):
-    backup_path: str
+    backup_path: str = Field(max_length=_MAX_PATH)
 
 
 class SwitchDbRequest(BaseModel):
-    db_path: str
+    db_path: str = Field(max_length=_MAX_PATH)
 
 
 class BrowseDbRequest(BaseModel):
     # 留空表示从「当前库所在目录」开始
-    path: str = ""
+    path: str = Field(default="", max_length=_MAX_PATH)
 
 
 class CreateDbRequest(BaseModel):
-    db_path: str
+    db_path: str = Field(max_length=_MAX_PATH)
 
 
 class RentAdjustmentRequest(BaseModel):
@@ -298,8 +340,9 @@ class RentAdjustmentRequest(BaseModel):
 
 
 class RentAdjustmentApproveRequest(BaseModel):
-    action: str  # approve / reject
-    reject_reason: Optional[str] = None
+    # 枚举收紧：只允许两种动作，挡掉任意字符串流向下游
+    action: Literal["approve", "reject"]
+    reject_reason: Optional[str] = Field(default=None, max_length=_MAX_TEXT)
 
 
 # ---------------------------------------------------------------- 认证 API
@@ -881,10 +924,7 @@ def api_export_contracts_pdf(search: str = "", statuses: str = "", payment_statu
 async def api_import_contracts(file: UploadFile = File(...), user: dict = Depends(auth.get_current_user)):
     raw = await file.read()
     _check_import_size(raw)  # P-02（2026-09-17 交付整改）：补齐导入大小校验
-    try:
-        headers, rows = excel_utils.parse_excel_upload(raw)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Excel 解析失败: {str(e)}")
+    headers, rows = _parse_import_excel(raw)
     required = ["合同编号", "签约日期", "房屋编号", "房屋位置", "房屋面积", "出租方", "承租方",
                 "承租人", "租赁开始日期", "租赁截止日期", "合同状态", "付款方式", "月租金额"]
     missing = [c for c in required if c not in headers]
@@ -1290,10 +1330,7 @@ async def api_import_houses(file: UploadFile = File(...), user: dict = Depends(a
     """房屋资料 Excel 批量导入（对齐原版 HouseDataModule.importHouseFromExcel）"""
     raw = await file.read()
     _check_import_size(raw)  # P-02（2026-09-17 交付整改）：补齐导入大小校验
-    try:
-        headers, rows = excel_utils.parse_excel_upload(raw)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Excel 解析失败: {str(e)}")
+    headers, rows = _parse_import_excel(raw)
     required = ["房屋编号", "房屋类型", "房屋位置"]
     missing = [c for c in required if c not in headers]
     if missing:
@@ -1370,10 +1407,7 @@ async def api_import_tenants(file: UploadFile = File(...), user: dict = Depends(
     """承租人资料 Excel 批量导入（对齐原版 TenantDataModule.importTenantFromExcel）"""
     raw = await file.read()
     _check_import_size(raw)
-    try:
-        headers, rows = excel_utils.parse_excel_upload(raw)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Excel 解析失败: {str(e)}")
+    headers, rows = _parse_import_excel(raw)
     required = ["承租人名称"]
     missing = [c for c in required if c not in headers]
     if missing:

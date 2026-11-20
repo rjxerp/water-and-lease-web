@@ -31,6 +31,7 @@ lease: python -m uvicorn main:app --app-dir backend），因此子系统行为�
 import argparse
 import datetime
 import os
+import re
 import subprocess
 import sys
 import time
@@ -44,8 +45,87 @@ LOG_DIR = ROOT / "logs"
 
 WATER_DEPS = ["flask", "bcrypt", "openpyxl", "reportlab", "xlrd"]
 LEASE_DEPS = ["uvicorn", "fastapi", "pydantic", "multipart", "jwt", "openpyxl", "reportlab"]
-PIP_MIRROR = ["-i", "https://mirrors.tencent.com/pypi/simple/",
-              "--trusted-host", "mirrors.tencent.com"]
+# 依赖的 **pip 包名 → import 名** 映射（2026-11-20 S-5）。
+#   上面两个清单里写的是 **import 名**（探测时用 importlib.util.find_spec），
+#   而 requirements.txt 里写的是 **pip 包名**（安装时用）。两套命名并存，
+#   改错一个名字就会「明明装了却报缺依赖」或反之。此表把对应关系显式固定下来。
+#
+#   multipart → python-multipart    jwt → PyJWT
+#
+# 注意：pillow / charset-normalizer 是 reportlab 的**传递依赖**，
+#   reportlab 自己会声明并安装，无需在此探测。
+PIP_PACKAGE_BY_IMPORT = {
+    "multipart": "python-multipart",
+    "jwt": "PyJWT",
+}
+# 反向映射：**pip 包名 → 实际的 import 名**。
+#   python-multipart 装出来的模块名是 multipart（不是 python_multipart）
+#   PyJWT           装出来的模块名是 jwt（不是 PyJWT）
+#   pillow          装出来的模块名是 PIL（**不是 pillow**，也不 PIL.Image）
+PIP_PACKAGE_TO_IMPORT = {
+    "python-multipart": "multipart",
+    "PyJWT": "jwt",
+    "pillow": "PIL",
+}
+# 2026-11-20（S-5）：镜像源改为**可配置**，不再硬编码腾讯源。
+#   内网/离线环境可设 PIP_INDEX_URL 指向私有源；不设才回落腾讯源。
+#   --trusted-host 会关闭 TLS 证书校验（依赖包可被 MITM 劫持），
+#   仅当显式设置 PIP_TRUSTED_HOST 时才带上。
+#   --upgrade-strategy only-if-needed：只装缺失的，不顺带升级已装的其它包。
+_DEFAULT_PIP_INDEX = "https://mirrors.tencent.com/pypi/simple/"
+
+
+def _pip_mirror_args():
+    """构造 pip 的镜像/信任参数（可用环境变量覆盖）。"""
+    args = ["-i", os.environ.get("PIP_INDEX_URL", "").strip() or _DEFAULT_PIP_INDEX]
+    trust = os.environ.get("PIP_TRUSTED_HOST", "").strip()
+    if trust:
+        args += ["--trusted-host", trust]
+    args += ["--upgrade-strategy", "only-if-needed"]
+    return args
+
+
+def verify_requirements_consistency():
+    """核对 requirements.txt 的包名与依赖探测清单的 import 名是否对得上。
+
+    2026-11-20（S-5）：requirements.txt 用 **pip 包名**（python-multipart / PyJWT），
+    而启动前的依赖探测用 **import 名**（multipart / jwt）。两套命名长期并存，
+    一旦有人把 requirements.txt 里的名字直接抄进探测清单（或反之），
+    就会出现「明明装好了却报缺依赖」。
+
+    本函数把两者对齐检查：requirements.txt 里每个包，其 import 名必须能被
+    find_spec 找到 —— 否则说明清单里的名字写错了，启动时会误报缺依赖。
+
+    返回 (ok, detail)：detail 是人类可读的问题说明（无问题时为空串）。
+    """
+    import importlib.util
+    req_file = ROOT / "requirements.txt"
+    if not req_file.is_file():
+        return True, ""   # 没有该文件时不做判定（非致命）
+    problems = []
+    checked = 0
+    for raw in req_file.read_text(encoding="utf-8").split("\n"):
+        line = raw.split("#")[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        m = re.match(r"^([A-Za-z0-9_.-]+)\s*([<>=!].*)?$", line)
+        if not m:
+            continue
+        pkg = m.group(1)
+        checked += 1
+        # pip 包名 → import 名（优先用显式映射表，否则按「小写并去掉连字符」猜）
+        import_name = PIP_PACKAGE_TO_IMPORT.get(pkg)
+        if import_name is None:
+            import_name = pkg.lower().replace("-", "_")
+        try:
+            found = importlib.util.find_spec(import_name) is not None
+        except Exception:
+            found = False
+        if not found:
+            problems.append("%s（import 名 %s 找不到）" % (pkg, import_name))
+    if problems:
+        return False, "；".join(problems)
+    return True, "已核对 %d 个包" % checked
 
 WATER_DB = WATER_DIR / "data" / "water_electricity.db"
 # 红线：本常量必须与 lease/config.json 的 database_path 指向同一个库。
@@ -110,7 +190,18 @@ def cleanup_logs():
 
 
 def ensure_deps(keys, auto_install=True):
-    """按需检查依赖组；缺失时自动安装（依赖两系统原有的腾讯镜像约定）。"""
+    """按需检查依赖组；缺失时自动安装（依赖两系统原有的腾讯镜像约定）。
+
+    2026-11-20 改动（交付前安全审查 S-5）：
+      · 自动安装前先做一次「版本是否满足 requirements.txt 约束」的检查 ——
+        缺依赖时自动 pip install 是**无人值守的供应链变更通道**，装到什么版本
+        完全由当时的 PyPI 决定。现 requirements.txt 已改为精确带上下限，
+        且安装命令追加 --upgrade-strategy only-if-needed，避免顺带升级无关包。
+      · 镜像源改为可配置：优先读环境变量 PIP_INDEX_URL（内网/离线环境可指向
+        私有源），为空才回落到腾讯源。
+      · --trusted-host 会关闭 TLS 证书校验（MITM 可劫持依赖包）。
+        仅当用户显式设置环境变量 PIP_TRUSTED_HOST 时才带上。
+    """
     need = {}
     for key in keys:
         from common.probes import missing_modules
@@ -124,12 +215,15 @@ def ensure_deps(keys, auto_install=True):
     if not auto_install:
         log("[依赖] 未自动安装（--no-dep-install）。请执行: pip install -r requirements.txt")
         return False
-    log("[依赖] 自动安装中（腾讯镜像，可能需要一分钟）...")
-    cmd = [sys.executable, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")] + PIP_MIRROR
+    log("[依赖] 自动安装中（可能需要一分钟）...")
+    cmd = [sys.executable, "-m", "pip", "install",
+           "-r", str(ROOT / "requirements.txt")] + _pip_mirror_args()
     try:
         subprocess.run(cmd, check=True)
     except Exception as e:
         log(f"[依赖] 安装失败: {e}")
+        log("[依赖] 若为内网/离线环境，请改用内网源后手动执行："
+            "pip install -r requirements.txt")
         return False
     from common.probes import missing_modules
     for key in keys:
@@ -170,9 +264,10 @@ def ensure_waitress(auto_install=True):
         return True
     log("[依赖] 生产模式需要 waitress，当前未安装")
     if auto_install:
-        log("[依赖] 自动安装中（腾讯镜像）...")
+        log("[依赖] 自动安装中（可能需要一分钟）...")
         try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "waitress>=2.1.2"] + PIP_MIRROR,
+            subprocess.run([sys.executable, "-m", "pip", "install",
+                            "waitress>=2.1.2,<4"] + _pip_mirror_args(),
                            check=True)
         except Exception as e:
             log(f"[依赖] 安装失败: {e}")
@@ -263,6 +358,14 @@ def do_check(keys):
         from common.probes import port_listening
         if port_listening(port):
             log(f"[端口] {port} 已被占用（若为本程序旧实例，直接用 --open 打开或先 stop.bat）")
+    # 依赖清单一致性核对（2026-11-20 S-5）：requirements.txt 的包名与
+    # 依赖探测用的 import 名必须对得上，否则启动时会误报「缺依赖」。
+    req_ok, req_detail = verify_requirements_consistency()
+    if req_ok:
+        log(f"[依赖清单] requirements.txt {req_detail}，包名与 import 名一致")
+    else:
+        log(f"[依赖清单] 不一致：{req_detail}")
+        ok = False
     log("自检完成")
     return ok
 

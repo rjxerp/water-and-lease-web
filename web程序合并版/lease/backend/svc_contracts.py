@@ -11,7 +11,10 @@ import datetime
 from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
+from db_money_layer import normalize_amount
 from logger_module import log_error, log_info, log_warning, log_debug
+# 2026-11-20：业务字段长度 / 数值上限校验（只依赖标准库，模块级导入不会成环）。
+from svc_validation import validate_contract
 
 def _contract_filter_clause(search: str = "", statuses: Optional[List[str]] = None,
                             payment_statuses: Optional[List[str]] = None,
@@ -145,7 +148,29 @@ def add_contract(data: dict, username: str) -> Tuple[bool, str]:
     contract_no = (data.get("contract_no") or "").strip()
     if not contract_no:
         return False, "合同编号不能为空"
-    monthly_rent = float(data.get("monthly_rent") or 0)
+    # 2026-11-20：字段长度 / 数值上限（此前 data: dict 内的 25+ 个字段零校验）。
+    err = validate_contract(data)
+    if err:
+        return False, err
+    # 2026-11-20（B-1 修复）：金额字段统一数值化（在 float()/_calc_rents 之前）。
+    # 原先 monthly_rent 直接 float(...)、deposit / quarterly_rent / water_fee /
+    # electricity_fee 用 `data.get(x) or 0` 原样透传 —— 字符串型金额（'-5000'）
+    # 既绕过负数校验、又被 SQLite 亲和性转成负数真实入库（已实测复现）；
+    # 字符串正数（'5000'）则没走 ×100 元→分换算（差 100 倍）。
+    # normalize_amount 负责：转数字、拒负数、拒 bool/NaN/Inf、给中文错误提示。
+    try:
+        monthly_rent = normalize_amount(data.get("monthly_rent"), "月租金")
+        deposit = normalize_amount(data.get("deposit"), "押金")
+        quarterly_rent = normalize_amount(data.get("quarterly_rent"), "季租金")
+        water_fee = normalize_amount(data.get("water_fee"), "水费")
+        electricity_fee = normalize_amount(data.get("electricity_fee"), "电费")
+    except ValueError as e:
+        return False, str(e)
+    # NOT NULL 列的空值兜底：沿用原 `data.get(x) or 0` 的语义（空 → 0，不落 NULL）
+    if monthly_rent is None:
+        monthly_rent = 0
+    if deposit is None:
+        deposit = 0
     sign_year_month, annual_rent, total_rent = _calc_rents(
         data.get("sign_date"), data.get("start_date"), data.get("end_date"), monthly_rent
     )
@@ -178,9 +203,9 @@ def add_contract(data: dict, username: str) -> Tuple[bool, str]:
          data.get("lessor"), data.get("legal_representative"), data.get("person_in_charge"), data.get("contact_phone"),
          data.get("lessee"), data.get("tenant"), data.get("tenant_id"), data.get("tenant_phone"),
          data.get("start_date"), data.get("end_date"), data.get("status") or "执行中", data.get("payment_method"),
-         monthly_rent, total_rent, annual_rent, data.get("deposit") or 0,
-         data.get("usage"), data.get("utility_method"), data.get("water_fee"), data.get("electricity_fee"),
-         data.get("remarks"), data.get("quarterly_rent"), data.get("house_type"), data.get("attachment_path"),
+         monthly_rent, total_rent, annual_rent, deposit,
+         data.get("usage"), data.get("utility_method"), water_fee, electricity_fee,
+         data.get("remarks"), quarterly_rent, data.get("house_type"), data.get("attachment_path"),
          normalize_payment_status(data.get("payment_status")), renewed_from))
         if cur is None:
             return False, "合同编号已存在或数据不完整"
@@ -198,7 +223,28 @@ def add_contract(data: dict, username: str) -> Tuple[bool, str]:
 def update_contract(contract_no: str, data: dict, username: str) -> Tuple[bool, str]:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _log_op
-    monthly_rent = float(data.get("monthly_rent") or 0)
+    # 2026-11-20：字段长度 / 数值上限（表述见 add_contract 处的说明）。
+    err = validate_contract(data)
+    if err:
+        return False, err
+    # 2026-11-20（B-1 修复）：金额字段统一数值化（在 float()/_calc_rents 之前）。
+    # 原先 monthly_rent 直接 float(...)、deposit / quarterly_rent / water_fee /
+    # electricity_fee 用 `data.get(x) or 0` 原样透传 —— 字符串型金额（'-5000'）
+    # 既绕过负数校验、又被 SQLite 亲和性转成负数真实入库（已实测复现）；
+    # 字符串正数（'5000'）则没走 ×100 元→分换算（差 100 倍）。
+    # normalize_amount 负责：转数字、拒负数、拒 bool/NaN/Inf、给中文错误提示。
+    try:
+        monthly_rent = normalize_amount(data.get("monthly_rent"), "月租金")
+        deposit = normalize_amount(data.get("deposit"), "押金")
+        water_fee = normalize_amount(data.get("water_fee"), "水费")
+        electricity_fee = normalize_amount(data.get("electricity_fee"), "电费")
+    except ValueError as e:
+        return False, str(e)
+    # NOT NULL 列的空值兜底：沿用原 `data.get(x) or 0` 的语义（空 → 0，不落 NULL）
+    if monthly_rent is None:
+        monthly_rent = 0
+    if deposit is None:
+        deposit = 0
     sign_year_month, annual_rent, total_rent = _calc_rents(
         data.get("sign_date"), data.get("start_date"), data.get("end_date"), monthly_rent
     )
@@ -219,8 +265,8 @@ def update_contract(contract_no: str, data: dict, username: str) -> Tuple[bool, 
          data.get("lessor"), data.get("legal_representative"), data.get("person_in_charge"), data.get("contact_phone"),
          data.get("lessee"), data.get("tenant"), data.get("tenant_id"), data.get("tenant_phone"),
          data.get("start_date"), data.get("end_date"), data.get("status") or "执行中", data.get("payment_method"),
-         monthly_rent, total_rent, annual_rent, data.get("deposit") or 0,
-         data.get("usage"), data.get("utility_method"), data.get("water_fee"), data.get("electricity_fee"),
+         monthly_rent, total_rent, annual_rent, deposit,
+         data.get("usage"), data.get("utility_method"), water_fee, electricity_fee,
          data.get("remarks"), data.get("attachment_path"), contract_no))
         if cur is None:
             return False, "更新合同失败（数据可能不合法）"

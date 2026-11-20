@@ -163,6 +163,11 @@ def api_profile_password():
 
     新增于 2026-10-01（第一批）：系统原本只有「管理员重置他人密码」，
     没有自助改密入口；配合仪表盘的弱口令警告条，普通用户必须能自己改密。
+
+    B-3（2026-11-20）：改密成功后**当前会话立即失效** ——
+    口令指纹随密码一起变了，旧会话留着就等于给了别人一把"不用输密码"的钥匙。
+    这里主动清空会话（由 /api/profile/password 返回 relogin 标志，
+    前端据此跳登录页），与会话校验层的自动失效机制形成双保险。
     """
     d = json_or_form()
     old = d.get("old_password") or ""
@@ -176,9 +181,10 @@ def api_profile_password():
     ok, msg = wd.change_own_password(username, old, new)
     if not ok:
         return jsonify({"ok": False, "msg": msg})
-    session.pop("weak_pwd", None)   # 改密成功后清除弱口令标记
+    # 改密 = 凭据已变 → 旧会话（含当前这个）一律作废
+    session.clear()
     wd.log_operation(username, "修改密码", "用户修改了本人登录密码")
-    return jsonify({"ok": True, "msg": "密码修改成功"})
+    return jsonify({"ok": True, "msg": "密码修改成功，请重新登录", "relogin": True})
 
 
 # ============ 设置 API ============

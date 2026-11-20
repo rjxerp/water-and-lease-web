@@ -32,8 +32,14 @@ import atexit
 BASE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
+from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
 
-TEST_DIR = os.path.join(BASE, "_jwt_test")
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _xxx_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
+# 残留的 config.json / .db 会让下一轮读到别的库、撞 UNIQUE 约束 → 随机红。
+# mkdtemp 每次都是全新目录，天然无残留。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="jwt_test_")
 
 
 def _cleanup():
@@ -47,7 +53,7 @@ def _cleanup():
                 pass
     except Exception:
         pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
     # 附件探针目录（建在真实 contract_files 下，测试结束必须清掉）
     # 注意：本文件在导入早期就可能失败退出，PROBE_DIR 未必已赋值，必须兜底
     _pd = globals().get("PROBE_DIR")
@@ -57,7 +63,6 @@ def _cleanup():
 
 # ---- 数据源隔离（与 test_security_hardening.py 同一套姿势）----
 sys.path.insert(0, BASE)
-from test_support import resolve_source_db  # noqa: E402
 
 _src = resolve_source_db()
 if not _src:
@@ -68,13 +73,14 @@ os.makedirs(TEST_DIR, exist_ok=True)
 atexit.register(_cleanup)
 
 TMP_DB = os.path.join(TEST_DIR, "jwt.db")
-shutil.copy2(_src, TMP_DB)
-for _suf in ("-wal", "-shm"):
-    if os.path.exists(TMP_DB + _suf):
-        try:
-            os.remove(TMP_DB + _suf)
-        except OSError:
-            pass
+# 2026-11-20 修复：改用 test_support.make_test_copy（backup API 复制 + 先清残留），
+# 与 test_web_api.py 保持一致。
+# shutil.copy2 只搬主文件、丢掉 -wal 里的数据，且与残留旧 -wal 组合会 salt 不匹配
+# → SQLite 判库 malformed → 用例成片失败。
+_copy_err = make_test_copy(_src, TMP_DB)
+if _copy_err:
+    print("  [ERROR] %s" % _copy_err)
+    sys.exit(1)
 
 # 重置 admin 密码为 admin（隔离副本），便于拿真实 token 做反向对照
 _salt = b"test-salt-16-bytes!"

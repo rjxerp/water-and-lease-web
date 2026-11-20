@@ -171,11 +171,27 @@ class ConfigManager:
         db_path = config.get('database_path')
         if not db_path:
             return None
+        db_path = str(db_path)
         # 相对路径 → 基于配置文件所在目录解析为绝对路径
         if not os.path.isabs(db_path):
             config_dir = os.path.dirname(cls.get_config_path())
-            db_path = os.path.abspath(os.path.join(config_dir, db_path))
-        return db_path
+            db_path = os.path.join(config_dir, db_path)
+        # 2026-11-20 归一化路径（**无害加固**，不是任何缺陷的修复）：
+        #   绝对路径原样返回时，返回值可能带**字面双反斜杠**（config.json 写入侧
+        #   做过转义），与 os.path.abspath 的结果字符串不相等 —— 而本函数的返回值
+        #   被用作 db_utils 的「活动库路径缓存键」并参与路径比较，
+        #   两处字符串不一致会造成难以定位的「连错库」类错觉。
+        #   normpath 把连续分隔符合并（Windows 上 '\\' 与 '\' 等价），
+        #   使返回值与真实文件路径**严格相等**，便于缓存键、日志与路径比较对齐。
+        #
+        #   ⚠️ 更正（2026-11-20）：此前这里写的归因「双反斜杠 → exists 判 False
+        #   → 新建空库 → 列表 count=0」**是错的** —— 实测 os.path.exists() 对
+        #   字面双反斜杠路径返回 True，sqlite3 也能正常连接。
+        #   count=0 的真正根因是「旧 config.json 残留/被占用 → load_config 判定
+        #   配置不存在 → database_path 为 None → db_utils 兜底到
+        #   backend/rental_contract.db 空壳库」，已由测试改用 tempfile.mkdtemp
+        #   （每次全新目录）从根上消除，与本改动无关。
+        return os.path.normpath(os.path.abspath(db_path))
     
     @classmethod
     def get_logging_config(cls):

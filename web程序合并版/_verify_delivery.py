@@ -6,6 +6,7 @@
 """
 import ast
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -676,6 +677,192 @@ for _rel in ("water/tests/verify_help_v138.py", "water/tests/_verify_help_and_ve
         pass
 step("验证脚本不硬编码版本号当期望值", not _hardcoded_expect,
      ("；".join(_hardcoded_expect)[:150]) if _hardcoded_expect else "")
+
+# ---- 14) 依赖清单一致性（锁文件与 requirements 不得漂移）----
+# 背景（2026-11-20 交付前审查 S-5）：requirements.txt 原先全部是 `>=` 无上界，
+# 且无锁文件 → 换机器装出来的环境可能与本地完全不同（不可复现），
+# 而 run.py 启动时会**自动 pip install**，等于一条无人值守的供应链变更通道。
+# 现已改为：requirements.txt 带安全上下界 + requirements.lock 精确锁版本 +
+# requirements-dev.txt 分离测试依赖。本组守住它们不再漂移。
+print("\n14) 依赖清单一致性")
+_req_txt = os.path.join(ROOT, "requirements.txt")
+_req_lock = os.path.join(ROOT, "requirements.lock")
+_req_dev = os.path.join(ROOT, "requirements-dev.txt")
+step("requirements.txt 存在", os.path.isfile(_req_txt))
+step("requirements.lock 存在（精确锁版本）", os.path.isfile(_req_lock))
+step("requirements-dev.txt 存在（测试依赖分离）", os.path.isfile(_req_dev))
+
+# ① requirements.txt 的每个包都必须有上界（防止未来大版本静默装上）
+_no_upper = []
+_no_upper_list = []
+if os.path.isfile(_req_txt):
+    for _ln, _raw in enumerate(open(_req_txt, encoding="utf-8").read().split("\n"), 1):
+        _line = _raw.split("#")[0].strip()
+        if not _line or _line.startswith("-"):
+            continue
+        if "<" not in _line:
+            _no_upper.append(_ln)
+            _no_upper_list.append(_line)
+step("requirements.txt 每个依赖都有版本上界", not _no_upper,
+     ("行 %s 缺上界: %s" % (_no_upper[:5], _no_upper_list[:3]))
+     if _no_upper else "")
+
+# ② lock 文件里的每个包都必须能在当前环境解析到（lock 与实装一致）
+_lock_bad = []
+_lock_n = 0
+if os.path.isfile(_req_lock):
+    import importlib.metadata as _md
+    for _raw in open(_req_lock, encoding="utf-8").read().split("\n"):
+        _line = _raw.split("#")[0].strip()
+        if not _line or _line.startswith("-") or "==" not in _line:
+            continue
+        _name, _ver = _line.split("==", 1)
+        _lock_n += 1
+        try:
+            _actual = _md.version(_name)
+            if _actual != _ver:
+                _lock_bad.append("%s(lock=%s 实际=%s)" % (_name, _ver, _actual))
+        except Exception:
+            _lock_bad.append("%s(未安装)" % _name)
+step("requirements.lock 与当前环境版本一致（%d 个包）" % _lock_n,
+     not _lock_bad, ("；".join(_lock_bad)[:150]) if _lock_bad else "")
+
+# ③ 测试依赖不得混进生产清单
+_dev_leak = []
+if os.path.isfile(_req_txt) and os.path.isfile(_req_dev):
+    _prod = open(_req_txt, encoding="utf-8").read()
+    for _raw in open(_req_dev, encoding="utf-8").read().split("\n"):
+        _line = _raw.split("#")[0].strip()
+        if not _line or _line.startswith("-"):
+            continue
+        _pkg = re.match(r"^([A-Za-z0-9_.-]+)", _line)
+        if _pkg and re.search(r"^%s\b" % re.escape(_pkg.group(1)), _prod, re.M):
+            _dev_leak.append(_pkg.group(1))
+step("测试依赖未混入生产 requirements.txt", not _dev_leak,
+     ("；".join(_dev_leak)) if _dev_leak else "")
+
+# ④ 自动安装命令不得再无条件带 --trusted-host（会关闭 TLS 校验）
+_run_src = os.path.join(ROOT, "run.py")
+_trust_hardcoded = False
+if os.path.isfile(_run_src):
+    _rs = open(_run_src, encoding="utf-8").read()
+    # 只允许通过环境变量 PIP_TRUSTED_HOST 传入
+    _trust_hardcoded = bool(re.search(r'--trusted-host[",\s]', _rs)
+                            and "PIP_TRUSTED_HOST" not in _rs)
+step("pip 安装未硬编码 --trusted-host（TLS 校验保持开启）",
+     not _trust_hardcoded)
+
+# ---- 15) 安全响应头（2026-11-20 新增）----
+# 目的：Permissions-Policy 与 CSP 属于「配了但被改掉就无声失效」的一类措施 ——
+# 静态文本匹配挡不住「函数还在、调用被删」这种改法，必须**实测真实响应头**。
+# 用子进程跑真实 app（water 的 Flask test_client / lease 的 FastAPI TestClient），
+# 打印实际下发的头，由本脚本比对。
+#
+# 注：子进程代码用 chr(10).join 逐行拼 —— 避免在多层字符串里嵌换行转义，
+#     转义层数一多就会出现 "try://n" 这类被悄悄改坏的源码。
+print(chr(10) + "15) 安全响应头（实测真实响应）")
+
+
+def _probe(lines, cwd):
+    """把若干行拼成子进程脚本执行，解析其打印的 HDRS 行。
+
+    返回 (解析出的 dict, 错误说明)。
+    """
+    code = chr(10).join(lines)
+    try:
+        r = subprocess.run([PY, "-c", code], capture_output=True, text=True,
+                           cwd=cwd, timeout=180)
+    except Exception as e:
+        return {}, "子进程异常: %s" % e
+    for line in r.stdout.splitlines():
+        if line.startswith("HDRS "):
+            try:
+                return json.loads(line[5:]), ""
+            except Exception as e:
+                return {}, "HDRS 行解析失败: %s" % e
+    return {}, r.stderr.strip()[-200:]
+
+
+_W_KEYS = ("Permissions-Policy", "Content-Security-Policy-Report-Only",
+           "Content-Security-Policy", "X-Content-Type-Options",
+           "X-Frame-Options", "Referrer-Policy")
+
+_hdrs, _err = _probe([
+    "import sys, os, json",
+    "sys.path.insert(0, '.')",
+    "out = {}",
+    "try:",
+    "    import app as w",
+    "    r = w.app.test_client().get('/login')",
+    "    out['water'] = {k: r.headers.get(k) for k in %r}" % (_W_KEYS,),
+    "except Exception as e:",
+    "    out['water_err'] = type(e).__name__ + ': ' + str(e)",
+    "print('HDRS', json.dumps(out, ensure_ascii=False))",
+], os.path.join(ROOT, "water"))
+
+_w = _hdrs.get("water") or {}
+step("water 可加载并返回响应头", bool(_w),
+     _err or _hdrs.get("water_err", "无响应头输出"))
+step("water 下发 Permissions-Policy", bool(_w.get("Permissions-Policy")),
+     _w.get("Permissions-Policy", "(无)"))
+step("water 下发 CSP（默认 Report-Only，不阻断页面）",
+     bool(_w.get("Content-Security-Policy-Report-Only")),
+     "RO=%r Enforce=%r" % (_w.get("Content-Security-Policy-Report-Only"),
+                            _w.get("Content-Security-Policy")))
+step("water 的 X-Content-Type-Options 为 nosniff",
+     _w.get("X-Content-Type-Options") == "nosniff",
+     str(_w.get("X-Content-Type-Options")))
+step("water 的 X-Frame-Options 为 SAMEORIGIN",
+     _w.get("X-Frame-Options") == "SAMEORIGIN",
+     str(_w.get("X-Frame-Options")))
+step("water 的 Referrer-Policy 已下发", bool(_w.get("Referrer-Policy")))
+
+_L_KEYS = ("Permissions-Policy", "Content-Security-Policy-Report-Only",
+           "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy")
+
+_lhdrs, _lerr = _probe([
+    "import sys, os, json",
+    "sys.path.insert(0, 'backend')",
+    "os.environ.setdefault('LEASE_CONFIG_PATH', os.path.abspath('config.json'))",
+    "out = {}",
+    "try:",
+    "    import main as m",
+    "    from fastapi.testclient import TestClient",
+    "    r = TestClient(m.app).get('/')",
+    "    out['lease'] = {k: r.headers.get(k) for k in %r}" % (_L_KEYS,),
+    "except Exception as e:",
+    "    out['lease_err'] = type(e).__name__ + ': ' + str(e)",
+    "print('HDRS', json.dumps(out, ensure_ascii=False))",
+], os.path.join(ROOT, "lease"))
+
+_l = _lhdrs.get("lease") or {}
+step("lease 可加载并返回响应头", bool(_l),
+     _lerr or _lhdrs.get("lease_err", "无响应头输出"))
+step("lease 下发 Permissions-Policy", bool(_l.get("Permissions-Policy")),
+     _l.get("Permissions-Policy", "(无)"))
+step("lease 下发 CSP（默认 Report-Only）",
+     bool(_l.get("Content-Security-Policy-Report-Only")),
+     str(_l.get("Content-Security-Policy-Report-Only")))
+step("lease 的 X-Content-Type-Options 为 nosniff",
+     _l.get("X-Content-Type-Options") == "nosniff",
+     str(_l.get("X-Content-Type-Options")))
+step("lease 的 X-Frame-Options 为 SAMEORIGIN",
+     _l.get("X-Frame-Options") == "SAMEORIGIN",
+     str(_l.get("X-Frame-Options")))
+step("lease 的 Referrer-Policy 已下发", bool(_l.get("Referrer-Policy")))
+
+# 两套子系统口径必须一致（同一套头、同样的开关语义）
+step("两套子系统的安全头口径一致（Permissions-Policy 相同）",
+     bool(_w) and bool(_l)
+     and _w.get("Permissions-Policy") == _l.get("Permissions-Policy"),
+     "water=%r lease=%r" % (_w.get("Permissions-Policy"),
+                            _l.get("Permissions-Policy")))
+step("CSP 策略两侧一致（同一份 directive 集）",
+     bool(_w) and bool(_l)
+     and _w.get("Content-Security-Policy-Report-Only")
+     == _l.get("Content-Security-Policy-Report-Only"),
+     "water=%r lease=%r" % (_w.get("Content-Security-Policy-Report-Only"),
+                            _l.get("Content-Security-Policy-Report-Only")))
 
 print("\n" + "=" * 64)
 print("失败项：%d" % len(fails))

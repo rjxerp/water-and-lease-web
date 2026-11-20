@@ -12,7 +12,12 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(BASE)
 sys.path.insert(0, os.path.join(BASE, 'backend'))
 
-TEST_DIR = os.path.join(BASE, '_fix_test')
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _fix_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
+# 残留的 config.json / fix.db 会让下一轮读到别的库、撞 UNIQUE 约束 → 随机红。
+# mkdtemp 每次都是全新目录，天然无残留。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="fix_test_")
 import atexit
 def _cleanup_test_dir():
     try:  # 先释放连接池里的连接，否则 Windows 下打开的 .db 文件删不掉
@@ -21,7 +26,7 @@ def _cleanup_test_dir():
             try: _du.DatabaseUtils.close_connection(_c)
             except Exception: pass
     except Exception: pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 atexit.register(_cleanup_test_dir)  # T-05：运行结束即清理临时目录
 
 os.makedirs(TEST_DIR, exist_ok=True)
@@ -30,23 +35,23 @@ SRC_DB = os.path.join(PROJECT, 'Data', 'Test_Contract_SQLite.db')
 # 属于写操作，源库损坏时会把主文件截断为 0 字节。现改为先校验可用源 → 复制副本 →
 # checkpoint 只作用于副本。
 sys.path.insert(0, BASE)
-from test_support import resolve_source_db  # noqa: E402
+from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
 
 _src_path = resolve_source_db()
 if not _src_path:
     print("  [SKIP] 找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
     sys.exit(0)
 TMP_DB = os.path.join(TEST_DIR, 'fix.db')
-shutil.copy2(_src_path, TMP_DB)
-# 清除目标库可能残留的旧 WAL/SHM（防止与新的主文件 schema 不匹配导致 malformed）
-for _suffix in ("-wal", "-shm"):
-    _stale = TMP_DB + _suffix
-    if os.path.exists(_stale):
-        try:
-            os.remove(_stale)
-        except OSError:
-            # 测试脚本：清理失败不影响断言结果，无需处理。
-            pass
+# 2026-11-20 修复：改用 test_support.make_test_copy（backup API 复制 + 先清残留），
+# 与 test_web_api.py 保持一致。
+# 原先用 shutil.copy2 —— 只复制主文件、**丢掉 -wal 里的数据**；
+# 且「复制主库 + 残留旧 -wal」的组合会 salt 不匹配，SQLite 判库 malformed
+# → 备份时 integrity_check 报 "wrong # of entries in index ..." → 用例成片失败。
+# backup API 产出的副本主文件自洽，不依赖 -wal，从根上避免该问题。
+_copy_err = make_test_copy(_src_path, TMP_DB)
+if _copy_err:
+    print("  [ERROR] %s" % _copy_err)
+    sys.exit(1)
 # 副本为 WAL 模式：checkpoint 确保 schema 完整（只动副本，安全）
 _check = sqlite3.connect(TMP_DB)
 try:

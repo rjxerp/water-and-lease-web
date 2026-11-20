@@ -31,14 +31,19 @@ sys.path.insert(0, BASE)
 
 # Task #21：硬编码库路径在本机已不存在（正式库为 ZHMY_Contract_SQLite_2026A.db），
 # 改走 test_support.resolve_source_db() 动态定位；找不到时明确跳过。
+from test_support import purge_test_dir  # noqa: E402
 import test_support as _ts  # noqa: E402
 REAL_DB = _ts.resolve_source_db(verbose=True)
 if not REAL_DB:
     print("  [SKIP] 无可用 lease 数据库源，本套件跳过")
     sys.exit(0)
-TEST_DIR = os.path.join(BASE, "_report_test")
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _report_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
+# 残留的 .db 会让下一轮撞 UNIQUE 约束 → 随机红。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="report_test_")
 if os.path.exists(TEST_DIR):
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 os.makedirs(TEST_DIR, exist_ok=True)
 DB = os.path.join(TEST_DIR, "report.db")
 
@@ -118,7 +123,7 @@ def _cleanup_test_dir():
             try: _du.DatabaseUtils.close_connection(_c)
             except Exception: pass
     except Exception: pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 
 import config_utils  # noqa: E402
 import db_utils  # noqa: E402

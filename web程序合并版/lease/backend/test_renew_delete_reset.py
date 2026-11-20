@@ -25,9 +25,14 @@ import sys
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
+from test_support import purge_test_dir, resolve_source_db  # noqa: E402
 
 REAL_DB = os.path.join(ROOT, "Data", "ZHMY_Contract_SQLite_2026.db")
-TEST_DIR = os.path.join(BASE, "_renew_reset_test")
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _renew_reset_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默
+# 吞掉，残留的 .db 会让下一轮撞 UNIQUE 约束 → 随机红。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="renew_reset_test_")
 import atexit
 def _cleanup_test_dir():
     try:  # 先释放连接池里的连接，否则 Windows 下打开的 .db 文件删不掉
@@ -36,18 +41,17 @@ def _cleanup_test_dir():
             try: _du.DatabaseUtils.close_connection(_c)
             except Exception: pass
     except Exception: pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 atexit.register(_cleanup_test_dir)  # T-05：运行结束即清理临时目录
 
 if os.path.exists(TEST_DIR):
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 os.makedirs(TEST_DIR, exist_ok=True)
 DB = os.path.join(TEST_DIR, "renew_reset.db")
 
 # ---- ① 复制正式库（只读来源，写入副本）----
 # 2026-09-18 加固：源库先过可用性校验，避免 0 字节正式库被 sqlite3 当空库静默接受
 sys.path.insert(0, BASE)
-from test_support import resolve_source_db  # noqa: E402
 
 _src_path = resolve_source_db()
 if not _src_path:

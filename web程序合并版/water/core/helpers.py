@@ -3,10 +3,11 @@
 import io
 import os
 import re
+import hmac
 import logging
 import functools
 
-from flask import session, redirect, url_for, jsonify, request, render_template
+from flask import session, redirect, url_for, jsonify, request, render_template, g
 
 logger = logging.getLogger("helpers")
 
@@ -136,8 +137,13 @@ def json_or_form():
 def login_required(f):
     @functools.wraps(f)
     def wrapper(*args, **kwargs):
-        if not session.get("user"):
+        user = session.get("user")
+        if not user:
             return redirect(url_for("views.login_page"))
+        # B-3：会话有效性复核 —— 禁用/删号/降权/改密后旧会话立即失效
+        ok, reason = session_user_valid()
+        if not ok:
+            return _reject_stale_session(reason)
         return f(*args, **kwargs)
     return wrapper
 
@@ -155,6 +161,11 @@ def admin_required(f):
     @functools.wraps(f)
     def wrapper(*args, **kwargs):
         user = session.get("user") or {}
+        if user:
+            # B-3：管理员身份同样要复核（被禁用/降权后不能继续用旧会话当管理员）
+            ok, reason = session_user_valid()
+            if not ok:
+                return _reject_stale_session(reason)
         if user.get("role") != "管理员":
             if request.path.startswith("/api/"):
                 return jsonify({"ok": False, "msg": "需要管理员权限"}), 403
@@ -171,6 +182,104 @@ def current_username():
         return (session.get("user") or {}).get("username", "")
     except Exception:
         return ""
+
+
+# ============ 会话有效性校验（B-3）============
+# 会话里的 user 是**登录那一刻**的快照。管理员禁用账号、降级角色，
+# 或用户改了密码之后，旧会话必须立刻失效 —— 否则被禁用的账号仍能拿旧 Cookie 进门。
+#
+# 做法（与 lease 侧 auth.get_current_user 同一思路，换成 Flask 会话的口令指纹）：
+#   ① 登录时把「口令指纹」写进会话；
+#   ② 每次请求按 users.id **主键**回查一次（走索引，非全表扫描），
+#      比对：账号是否还在、是否启用、角色是否被改、口令指纹是否变了。
+# 校验结果按请求缓存（flask.g），一次请求最多查一次库。
+
+SESSION_PWD_SIG_KEY = "pwd_sig"
+
+
+def session_pwd_sig(password_hash):
+    """口令指纹：库中口令哈希的短摘要（单向，推不出原口令）。
+
+    改密码 → 库里的哈希变了 → 指纹变了 → 旧会话当场失效。
+    """
+    return _wd.password_signature(password_hash)
+
+
+def _validate_session_user(user):
+    """核对会话里的用户与库中最新状态是否仍然一致。
+
+    返回 (是否有效, 原因)。
+    会话里没有 id 的（老会话 / 外部构造）不做回查，保持既有行为。
+    """
+    uid = user.get("id")
+    if not uid:
+        return True, ""
+    try:
+        row = _wd.get_user_by_id(uid)
+    except Exception as e:
+        # 库暂时读不出来：放行。不能因为一次读失败把所有人踢下线。
+        logger.warning("会话校验回查用户失败（本次放行）: %s", e)
+        return True, ""
+    if not row:
+        return False, "账号不存在或已被删除，请重新登录"
+    if (row.get("status") or "") != "启用":
+        return False, "账号已被禁用，请重新登录"
+    if (row.get("role") or "") != (user.get("role") or ""):
+        # 角色被改（升/降级）→ **同步会话里的角色为库中最新角色**，而不是作废会话。
+        #
+        # 为什么这样改（2026-11-20）：原实现是「角色一变就要求重新登录」。
+        # 那对**降级**场景过于粗暴 —— 管理员把某人从管理员降为抄表员后，
+        # 该用户的会话直接 401 被踢出，业务被迫中断。
+        # 而正确做法是：**权限立即按新角色收缩**（降级后立刻失去管理员接口），
+        # 同时不打断其正在进行的普通业务操作。
+        #
+        # 与 lease 侧口径一致：lease 的 `get_current_user` 返回的是**库中当前 role**
+        # （不是 token 里存的那个），即角色变更自动生效、用户无需重登。
+        # 两套子系统此前行为不一致，现已拉齐。
+        #
+        # 升权场景同样自动生效 —— 管理员的升职操作是其明确意图。
+        try:
+            user["role"] = row.get("role") or ""
+            # Flask 的 session 是签名 cookie：只改嵌套 dict 不会触发重新签名，
+            # 必须**重新赋值顶层 key** 并置 session.modified，否则改动不会被保存。
+            session["user"] = user
+            session.modified = True
+            logger.info("会话角色已同步为最新角色: user=%s role=%s", user.get("username"), user["role"])
+        except Exception as e:
+            logger.warning("同步会话角色失败（按权限变更处理，要求重新登录）: %s", e)
+            return False, "账号权限已变更，请重新登录"
+    sig = session.get(SESSION_PWD_SIG_KEY)
+    if sig:
+        expect = _wd.password_signature(row.get("password"))
+        if not hmac.compare_digest(str(sig), str(expect)):
+            return False, "密码已变更，请重新登录"
+    return True, ""
+
+
+def session_user_valid():
+    """校验当前会话是否仍然有效（结果按请求缓存）。返回 (是否有效, 原因)。"""
+    user = session.get("user")
+    if not user:
+        return False, "未登录"
+    try:
+        cached = getattr(g, "_wd_session_user_state", None)
+    except RuntimeError:
+        cached = None
+    if cached is None:
+        cached = _validate_session_user(user)
+        try:
+            g._wd_session_user_state = cached
+        except RuntimeError:
+            pass
+    return cached
+
+
+def _reject_stale_session(reason):
+    """会话已失效：清掉本地会话并按接口类型返回 401 / 302 登录页。"""
+    session.clear()
+    if request.path.startswith("/api/"):
+        return jsonify({"ok": False, "msg": reason}), 401
+    return redirect(url_for("views.login_page"))
 
 
 def parse_int(v, default=None):
@@ -362,3 +471,8 @@ def make_cell_value(headers, all_rows):
         v = all_rows[ri][headers.index(header)]
         return str(v).strip() if v is not None else ""
     return cv
+
+
+# ---- 环状导入的绑定位置（见 core/auth_store.py 文末注释）：必须在所有定义之后 ----
+# 会话有效性校验需要回查 users 表；此处只绑定模块对象，实际取表发生在运行期。
+from core import web_data as _wd  # noqa: E402

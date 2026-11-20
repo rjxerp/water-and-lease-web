@@ -15,6 +15,8 @@ import shutil
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
+from test_support import purge_test_dir  # noqa: E402
+
 from services import (  # noqa: E402
     compute_payment_status,
     normalize_payment_status,
@@ -26,7 +28,11 @@ from services import (  # noqa: E402
 # 仪表盘必须与合同管理/租金管理同口径（2026-09-14 统一后不再自造算法）
 from dashboard_services import DashboardService  # noqa: E402
 
-TEST_DIR = os.path.join(BASE, '_paystatus_test')
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _paystatus_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默
+# 吞掉，残留的 .db 会让下一轮撞 UNIQUE 约束 → 随机红。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="paystatus_test_")
 import atexit
 def _cleanup_test_dir():
     try:  # 先释放连接池里的连接，否则 Windows 下打开的 .db 文件删不掉
@@ -35,11 +41,13 @@ def _cleanup_test_dir():
             try: _du.DatabaseUtils.close_connection(_c)
             except Exception: pass
     except Exception: pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 atexit.register(_cleanup_test_dir)  # T-05：运行结束即清理临时目录
 
 if os.path.exists(TEST_DIR):
-    shutil.rmtree(TEST_DIR)
+    # ignore_errors=True：删不掉（Windows 文件占用 / 安全删除中间件走回收站失败）
+    # 不该让整个用例崩在初始化阶段 —— 下面的建库步骤会覆盖残留文件。
+    purge_test_dir(TEST_DIR)
 os.makedirs(TEST_DIR, exist_ok=True)
 DB = os.path.join(TEST_DIR, 'pay.db')
 

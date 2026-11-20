@@ -70,7 +70,7 @@ web程序合并版/
 | | `svc_schedule.py` / `svc_reminders.py` | 租金计划表、到期提醒 |
 | | `svc_notes.py` / `svc_runtime_log.py` / `svc_auto_backup.py` | 便签、日志、自动备份 |
 
-> ⚠️ 改动这两个目录下的模块后，**必须跑** `lease/backend/run_tests.py`（15 个用例）
+> ⚠️ 改动这两个目录下的模块后，**必须跑** `lease/backend/run_tests.py`（21 个用例）
 > 与 `_verify_delivery.py`（含未定义名 AST 扫描）。
 > 新模块之间**不得**在模块级互相 import —— 跨模块依赖一律用**函数体内延迟 import**
 > （`from services import _log_op`），否则会成环。
@@ -86,6 +86,42 @@ web程序合并版/
 
 统一实现在 `common/log_retention.py`。所有清理都在**启动时**执行，
 删不掉不报错（文件可能被占用），只统计不影响启动。
+
+## 安全响应头
+
+两套子系统都下发以下响应头（口径一致）：
+
+| 头 | 值 | 说明 |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | 禁 MIME 嗅探 |
+| `X-Frame-Options` | `SAMEORIGIN` | 禁被跨站 iframe 嵌入 |
+| `Referrer-Policy` | `same-origin` | 跨站跳转不带 Referer |
+| `Permissions-Policy` | `geolocation=(), camera=(), microphone=(), payment=(), usb=(), midi=()` | 内部管理台用不到这些高权限 API，一律显式禁用 |
+| `Content-Security-Policy-Report-Only` | 见下 | CSP，**默认只报告不阻断** |
+| `Strict-Transport-Security` | `max-age=<HSTS_MAX_AGE>` | **仅当 `HSTS_MAX_AGE > 0` 才下发**（明文 HTTP 上发 HSTS 会把浏览器永久锁到 https） |
+
+### CSP 的默认策略是「只报告」，这是刻意的
+
+当前前端模板含 **15 处内联 `<script>`、119 处 `on*` 事件属性、104 处 `style` 属性**，
+直接上强制 CSP 会让页面当场失效。因此 CSP 默认走 **Report-Only**：
+浏览器把违规写进控制台（**不拦截**页面），用于摸清需要改造的点；
+待内联脚本改为外链或加 nonce 后，再切到强制模式。
+
+策略里 `script-src 'self'` **刻意不含 `'unsafe-inline'`** ——
+带上了就等于允许一切内联脚本，Report-Only 将毫无价值；
+不含才能精确报告出「哪些内联脚本需要改造」。
+
+切换方式（环境变量，两侧通用）：
+
+```bat
+set CSP_MODE=report     :: 默认 —— 只报告不阻断
+set CSP_MODE=enforce    :: 强制拦截（改完内联脚本后再切）
+set CSP_MODE=off        :: 不下发 CSP（Permissions-Policy 不受影响，是独立开关）
+```
+
+实现位置：water 在 `water/app.py` 的 `_security_headers`；
+lease 在 `lease/backend/security_headers.py`（策略独立成模块，`main.py` 的中间件只调一行）。
+回归测试：`water/tests/verify_security_headers.py`（29 项断言，含 CSP 三种模式与降级/禁用场景）。
 
 ## 执行顺序与调用关系
 
@@ -110,15 +146,18 @@ start.bat / run.py
 python run.py --check     :: 依赖/配置/数据库/端口自检，不启动服务
 ```
 
-### 2. 交付验证脚本（74 项断言，13 组，约 3 分钟）
+### 2. 交付验证脚本（103 项断言，15 组，约 3 分钟）
 
 ```bat
 .venv\Scripts\python.exe _verify_delivery.py
 ```
 
-覆盖 13 组：语法编译、未定义名 AST 扫描、两子系统路由数、**路由基线自动比对**、
+覆盖 15 组：语法编译、未定义名 AST 扫描、两子系统路由数、**路由基线自动比对**、
 **数据库路径同源**、业务库完整性、清理成果复核、关键文件留存、文档一致性、
-测试入口防假绿（含**用例清单守卫**）、测试残留目录净状态、拆分后模块完整性。
+测试入口防假绿（含**用例清单守卫**）、测试残留目录净状态、拆分后模块完整性、
+**版本号一致性**（代码/数据库/手册四处必须一致）、**依赖清单一致性**
+（requirements 上界 / lock 与实装一致 / 测试依赖不混入生产）、
+**安全响应头实测**（Permissions-Policy / CSP 两侧口径一致）。
 任一失败以非零码退出，可接提交前检查。
 
 其中「库路径同源」是本项目的重点防线：`run.py` 的 `LEASE_DB` 常量、
@@ -138,8 +177,8 @@ python run.py --check     :: 依赖/配置/数据库/端口自检，不启动服
 
 | 位置 | 内容 | 入口 |
 |---|---|---|
-| `lease/backend/test_*.py` | 18 个 Python 用例（其中 16 个纳入统一入口） | `lease/backend/run_tests.py` |
-| `water/tests/verify_*.py` | 11 个独立校验脚本 | 逐个 `python water/tests/verify_xxx.py` |
+| `lease/backend/test_*.py` | 23 个 Python 用例（其中 21 个纳入统一入口，2 个有意排除） | `lease/backend/run_tests.py` |
+| `water/tests/verify_*.py` | 12 个独立校验脚本 | 逐个 `python water/tests/verify_xxx.py` |
 
 跑 lease 全量回归（每个用例独立子进程、只读或副本隔离、**不打线上库**）：
 
@@ -147,7 +186,7 @@ python run.py --check     :: 依赖/配置/数据库/端口自检，不启动服
 .venv\Scripts\python.exe lease\backend\run_tests.py
 ```
 
-当前实测结果：**16/16 全部通过**，退出码 0。
+当前实测结果：**21/21 全部通过**，退出码 0。
 
 > 「防假绿」机制仍然生效：用例文件缺失时会被单独计数，
 > 一个用例都没真正跑过时如实报告 `0/N —— 用例文件均不存在，未执行任何测试` 并以退出码 2 结束，
@@ -159,10 +198,21 @@ python run.py --check     :: 依赖/配置/数据库/端口自检，不启动服
 （`test_jwt_and_attachment.py` 曾长期漏在清单外、整条 JWT 安全防线静默失效，
 就是这道守卫要防的事。）新增用例时请一并登记到 `ALL_TESTS` 或 `EXCLUDED_TESTS`。
 
+**并发执行锁（2026-11-20 新增）**：`run_tests.py` 用 O_EXCL 独占锁串行化执行
+（锁文件带持有者 PID，进程异常退出后残留锁会被自动判定失效并清理；已加入 `.gitignore`）。
+**`run_tests.py` 与 `_verify_delivery.py` 不能并发跑** —— 两者都会在 `lease/backup/`
+造/删副产物，并发时互相删除会随机报假红。加锁后第二个进程会自动排队等待。
+
 用例约定：
 
 - 每个用例以独立子进程运行；数据一律走**副本**，直接操作线上库属红线；
-- JWT 用例依赖 `httpx2`；建库路径用例需要 8000 端口服务在线（未启动时自动 SKIP）；
+- **用例的临时目录必须用 `tempfile.mkdtemp()`（系统临时目录），不要放在仓库内**
+  （如 `backend/_xxx_test/`）—— 仓库内目录删除会走安全删除中间件（转回收站），
+  文件被占用时删不掉且常被 `ignore_errors=True` 静默吞掉 → 残留的旧副本带着
+  上轮的测试数据被下一轮沿用 → 撞 UNIQUE 约束 → **同一个用例时红时绿**。
+  这是 2026-11-20 定位到的随机红根因之一，改用 mkdtemp 后彻底消除；
+- JWT 用例依赖 `httpx2`（已拆到 `requirements-dev.txt`，仅测试环境需要）；
+  建库路径用例需要 8000 端口服务在线（未启动时自动 SKIP）；
 - 有意不纳入统一入口的两个文件（写进 `run_tests.py` 的 `EXCLUDED_TESTS`，附原因）：
   `test_support.py`（公共工具模块，被其他用例 import）、
   `test_create_db_path_e2e.py`（需 8000 端口在线，否则只能 SKIP）；

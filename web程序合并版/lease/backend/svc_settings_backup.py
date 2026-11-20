@@ -202,6 +202,40 @@ def _prune_old_backups(target_dir: str, keep: int = BACKUP_KEEP_COUNT) -> int:
     except Exception:
         return 0
 
+# 恢复前快照的保留份数（独立于业务备份的 BACKUP_KEEP_COUNT）
+SNAPSHOT_KEEP_COUNT = 10
+
+def _prune_old_snapshots(target_dir: str, keep: int = SNAPSHOT_KEEP_COUNT) -> int:
+    """按文件名时间戳保留最新 keep 份 *_pre_restore_snapshot_*.db，返回删除数量。
+
+    与业务备份分开计数：快照是「恢复失误的退路」，业务备份是「日常归档」，
+    两者放在同一个目录（auto_backup/），共用保留名额会互相挤掉。
+    附属的 -shm/-wal 一并清理，避免留下永远清不掉的孤儿文件。
+    """
+    try:
+        import re as _re2
+        _SNAP_RE = r".*_pre_restore_snapshot_\d{8}_\d{6}\.db$"
+        all_names = os.listdir(target_dir)
+        files = [f for f in all_names if _re2.match(_SNAP_RE, f)]
+        removed = 0
+        if len(files) > keep:
+            files.sort()  # 文件名含时间戳，字典序即时间序
+            for old in files[:-keep]:
+                try:
+                    os.remove(os.path.join(target_dir, old))
+                    removed += 1
+                except OSError as e:
+                    log_warning(f"清理旧恢复前快照失败 {old}: {e}")
+                    continue
+                for _suffix in ("-shm", "-wal"):
+                    try:
+                        os.remove(os.path.join(target_dir, old + _suffix))
+                    except OSError:
+                        pass
+        return removed
+    except Exception:
+        return 0
+
 def _get_offsite_backup_dir() -> str:
     """异地备份目录：优先环境变量 LEASE_OFFSITE_BACKUP_DIR，其次 config.json app_settings.offsite_backup_dir"""
     env = (os.environ.get("LEASE_OFFSITE_BACKUP_DIR") or "").strip()
@@ -264,8 +298,199 @@ def backup_database(target_dir: Optional[str] = None, username: str = "") -> Tup
     except Exception as e:
         return False, f"数据备份失败: {str(e)}", ""
 
+def _auto_backup_dir(db_path: str) -> str:
+    """自动备份目录：优先用 auto_backup_settings 里配置的 backup_path，否则用项目根 auto_backup/。
+
+    与 svc_auto_backup 的自动备份落盘口径保持一致（同一份设置、同一处解析）。
+    这里只 SELECT、不建表 —— 恢复过程中绝不能因为读设置而改动线上库。
+    """
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            row = conn.execute(
+                "SELECT backup_path FROM auto_backup_settings LIMIT 1").fetchone()
+            target = (row[0] or "").strip() if row else ""
+        finally:
+            conn.close()
+        if target:
+            return target
+    except Exception as e:
+        log_warning(f"读取自动备份目录设置失败，回落到默认 auto_backup 目录: {e}")
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "auto_backup")
+
+def _table_digest(conn) -> dict:
+    """各业务表的内容摘要（逐行 sha256）。
+
+    比"行数"强得多：行数相同的两个库，内容仍可能完全不同
+    （改了一行的值，行数不变）。摘要相等才谈得上"内容与恢复前一致"。
+    """
+    import hashlib
+    digests = {}
+    names = [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    for name in sorted(names):
+        h = hashlib.sha256()
+        h.update(name.encode("utf-8"))
+        for row in conn.execute(f'SELECT * FROM "{name}" ORDER BY rowid'):
+            h.update(repr(row).encode("utf-8"))
+        digests[name] = h.hexdigest()
+    return digests
+
+def _create_pre_restore_snapshot(db_path: str) -> Tuple[bool, str, str]:
+    """恢复前给「当前库」拍一份快照，作为恢复错了时的退路。
+
+    返回 (成功?, 快照路径, 失败原因)。
+
+    为什么必须有：恢复是用旧备份覆盖现库，**不可逆** —— 备份选错一份，
+    现库数据就永久没了。快照必须与恢复前的库内容一致，否则退路本身就是坏的。
+
+    实现要点：
+      1. 用 sqlite3 的 backup API 复制（能把 WAL 里已提交的事务一并带上，
+         直接 copy 文件会丢 WAL 内容）；
+      2. 全程在同一个读事务里取内容摘要 —— 行数与快照出自同一时点，
+         不会与并发写入互相打架；
+      3. 落盘后做 integrity_check，并逐表比对内容摘要。
+    """
+    try:
+        if not db_path or not os.path.exists(db_path):
+            return False, "", f"当前数据库文件不存在: {db_path}"
+        target_dir = _auto_backup_dir(db_path)
+        os.makedirs(target_dir, exist_ok=True)
+        db_name = os.path.splitext(os.path.basename(db_path))[0]
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        # 命名刻意**不**含 "_backup_" —— 业务备份的保留策略按 "*_backup_<时间戳>.db"
+        # 匹配清理并保留最新 BACKUP_KEEP_COUNT 份；快照若共用这个命名，
+        # 会跟真实业务备份抢保留名额（极端情况下把业务备份删掉）。
+        # 快照用独立命名 + 独立保留策略。
+        snap_path = os.path.join(target_dir, f"{db_name}_pre_restore_snapshot_{stamp}.db")
+        src = sqlite3.connect(db_path, timeout=15)
+        try:
+            # 固定读视图：摘要与快照出自同一时点，避免与并发写入互相打架
+            src.isolation_level = None
+            src.execute("BEGIN")
+            before = _table_digest(src)
+            dst = sqlite3.connect(snap_path, timeout=15)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            try:
+                src.rollback()
+            except Exception:
+                pass
+            src.close()
+        # 校验：快照本身完整 + 与恢复前的库内容逐表一致
+        check = sqlite3.connect(snap_path, timeout=15)
+        try:
+            integrity = check.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                return False, snap_path, f"恢复前快照完整性校验失败: {integrity}"
+            after = _table_digest(check)
+        finally:
+            check.close()
+        if before != after:
+            return False, snap_path, "恢复前快照内容与当前库不一致"
+        # 快照按**独立**保留份数清理（不与业务备份共用名额，见上面的命名说明）
+        _prune_old_snapshots(target_dir)
+        return True, snap_path, ""
+    except Exception as e:
+        return False, "", f"恢复前快照失败: {e}"
+
+def _write_db_content(src_path: str, db_path: str) -> None:
+    """把 src_path 的**内容**写进 db_path（src=备份/快照, dst=现库）。
+
+    为什么不能用 shutil.copy2 覆盖主库文件（2026-11-20 实测踩坑）：
+      1. copy2 只换主库文件，**换不掉同名 -wal/-shm**；
+      2. 旧 -wal 里已提交的事务帧，会在下次打开时被 SQLite **应用回新库**
+         —— 实测「旧数据复活」（restore 看着成功，库里却是恢复前的旧数据）；
+      3. Windows 上 -wal 常被其它连接占着，删不掉；copy2 之后旧 WAL 还在，
+         恢复结果就是「假成功 + 假数据」。
+
+    SQLite 自己的 backup API 由 SQLite 接管目标库的页与 WAL 状态：
+    逐页覆盖 + 目标库截断到源大小，写完即自洽，**不依赖删 sidecar 成功**。
+    """
+    src = sqlite3.connect(src_path, timeout=15)
+    dst = sqlite3.connect(db_path, timeout=15)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    # 把 WAL 里的内容落回主库，避免下次读到半截状态（失败不致命：内容已写入）
+    try:
+        ck = sqlite3.connect(db_path, timeout=15)
+        try:
+            ck.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            ck.close()
+    except Exception as e:
+        log_warning(f"恢复后 WAL 落盘失败（内容已写入，继续）: {e}")
+
+
+def _db_digest(path: str) -> dict:
+    """对库文件取各业务表的内容摘要（用于校验恢复结果）。"""
+    conn = sqlite3.connect(path, timeout=15)
+    try:
+        return _table_digest(conn)
+    finally:
+        conn.close()
+
+
+def _rollback_from_snapshot(db_path: str, snap_path: str) -> bool:
+    """覆盖失败时用恢复前快照把现库拉回来（当前库不被写坏）。
+
+    同样走 backup API —— 用 copy2 覆盖的话，残留的旧 -wal 会把旧数据
+    又「复活」一遍，等于没回滚。
+    """
+    if not snap_path or not os.path.exists(snap_path):
+        return False
+    try:
+        _write_db_content(snap_path, db_path)
+        return True
+    except Exception as e:
+        log_error(f"用恢复前快照回滚数据库失败: {e}")
+        return False
+
+def _stage_backup(backup_path: str, db_path: str) -> Tuple[bool, str]:
+    """把备份文件先落到 db_path 旁边的临时文件并复校。
+
+    返回 (成功?, 临时文件路径)。这一步完全不动现库 —— 备份文件有问题
+    （截断/损坏/复制中断）时，现库仍是原样。
+
+    用 backup API 而不是 copy2：备份库可能是 WAL 模式且 -wal 里还有
+    已提交事务，copy2 只搬主库文件会漏掉那部分数据；backup API 会把
+    WAL 内容一并折进临时库，临时库自身是完整自洽的。
+    """
+    tmp_path = db_path + ".restore_tmp"
+    src = sqlite3.connect(backup_path, timeout=15)
+    try:
+        dst = sqlite3.connect(tmp_path, timeout=15)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    conn = sqlite3.connect(tmp_path, timeout=15)
+    try:
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        conn.close()
+    if integrity != "ok":
+        raise ValueError(f"备份文件校验未通过（integrity={integrity}）")
+    return True, tmp_path
+
 def restore_database(backup_path: str, username: str) -> Tuple[bool, str]:
-    """从备份文件恢复（覆盖当前库）"""
+    """从备份文件恢复（覆盖当前库）
+
+    安全顺序（2026-11-20 加固）：
+      1. 校验备份文件本身完整；
+      2. **恢复前先给当前库拍快照**（auto_backup/）—— 备份选错时能退回去；
+         快照拍不出来就直接中止恢复，绝不拿现库去赌；
+      3. 备份先落到临时文件并复校，再覆盖现库 —— 复制中断/校验不过时，
+         当前库保持原样，不会被写坏；真覆盖到一半失败，用快照回滚。
+    """
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import _log_op
     try:
@@ -279,18 +504,60 @@ def restore_database(backup_path: str, username: str) -> Tuple[bool, str]:
         if integrity != "ok":
             return False, f"备份文件不完整（integrity={integrity}），拒绝恢复！"
         db_path = DatabaseUtils.get_db_path()
-        DatabaseUtils.set_db_path(db_path)  # 重置连接池
-        DatabaseUtils._money_migrated = None
-        shutil.copy2(backup_path, db_path)
-        for suffix in ("-wal", "-shm"):
-            stale = db_path + suffix
-            if os.path.exists(stale):
+        # ① 恢复前快照（退路）：拍不出来 → 中止恢复，现库一律不动
+        ok_snap, snap_path, snap_msg = _create_pre_restore_snapshot(db_path)
+        if not ok_snap:
+            log_error(f"恢复中止：恢复前快照不可用: {snap_msg}")
+            return False, f"恢复已中止：{snap_msg}（当前数据未被改动）"
+        log_info(f"恢复前快照已生成: {snap_path}")
+        # ② 备份先落临时文件并复校 —— 这一段完全不动现库
+        tmp_path = db_path + ".restore_tmp"
+        try:
+            _stage_backup(backup_path, db_path)
+        except Exception as e:
+            log_error(f"恢复中止：备份文件不可用: {e}")
+            return False, f"恢复已中止：{e}（当前数据未被改动）"
+        # 校验基准：备份内容摘要（临时库 = 备份的完整内容）
+        try:
+            want = _db_digest(tmp_path)
+        except Exception as e:
+            log_error(f"恢复中止：无法读取备份内容摘要: {e}")
+            return False, f"恢复已中止：无法读取备份内容摘要（当前数据未被改动）"
+        # ③ 覆盖现库
+        try:
+            DatabaseUtils.set_db_path(db_path)  # 重置连接池，释放旧句柄
+            DatabaseUtils._money_migrated = None
+            # 用 SQLite backup API 把备份内容写进现库：
+            # 不能用 shutil.copy2 覆盖主库文件 —— 旧 -wal 残留会被 SQLite
+            # 应用回新库，导致「旧数据复活」（实测复现，见 _write_db_content 注释）。
+            _write_db_content(tmp_path, db_path)
+        except Exception as e:
+            # 覆盖到一半失败 → 用恢复前快照把现库拉回来
+            log_error(f"恢复失败，正在用恢复前快照回滚: {e}")
+            _rollback_from_snapshot(db_path, snap_path)
+            return False, f"数据恢复失败（已回滚到恢复前状态）: {str(e)}"
+        finally:
+            if os.path.exists(tmp_path):
                 try:
-                    os.remove(stale)
-                except Exception as e:
-                    # 残留 WAL/SHM 会让恢复后的库读到错误的日志，属高风险，必须留痕。
-                    log_warning(f"恢复数据后清理残留 {os.path.basename(stale)} 失败: {e}")
-        _log_op(username, "系统设置", "恢复数据", "成功", f"恢复来源: {backup_path}")
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        DatabaseUtils.set_db_path(db_path)  # 换库后重置连接池，避免复用旧句柄
+        DatabaseUtils._money_migrated = None
+        # ④ 恢复后校验：现库内容必须与备份一致，不一致说明恢复没生效
+        #    （例如旧 -wal 残留把旧数据又写了回来）→ 回滚，不留半吊子状态。
+        try:
+            got = _db_digest(db_path)
+        except Exception as e:
+            log_error(f"恢复后校验失败（无法读取现库）: {e}")
+            _rollback_from_snapshot(db_path, snap_path)
+            return False, "数据恢复失败（已回滚到恢复前状态）: 恢复后无法校验数据库"
+        if got != want:
+            log_error("恢复后内容校验不一致（现库内容与备份不符），正在回滚")
+            _rollback_from_snapshot(db_path, snap_path)
+            return False, "数据恢复失败（已回滚到恢复前状态）: 恢复后内容校验不一致"
+        _log_op(username, "系统设置", "恢复数据", "成功",
+                f"恢复来源: {backup_path}; 恢复前快照: {snap_path}")
         return True, "数据恢复成功，请刷新页面加载新数据"
     except Exception as e:
         return False, f"数据恢复失败: {str(e)}"

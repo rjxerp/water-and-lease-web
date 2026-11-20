@@ -22,11 +22,17 @@ import sys
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
+from test_support import purge_test_dir, resolve_source_db  # noqa: E402
 
 REAL_DB = os.path.join(ROOT, "Data", "ZHMY_Contract_SQLite_2026.db")
-TEST_DIR = os.path.join(BASE, "_contract_report_test")
+# 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
+# _xxx_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
+# 残留的 config.json / .db 会让下一轮读到别的库、撞 UNIQUE 约束 → 随机红。
+# mkdtemp 每次都是全新目录，天然无残留。
+import tempfile  # noqa: E402
+TEST_DIR = tempfile.mkdtemp(prefix="contract_report_test_")
 if os.path.exists(TEST_DIR):
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 os.makedirs(TEST_DIR, exist_ok=True)
 DB = os.path.join(TEST_DIR, "report.db")
 
@@ -35,7 +41,6 @@ DB = os.path.join(TEST_DIR, "report.db")
 # 旧版直接 sqlite3.connect(REAL_DB) —— 若正式库被清零，sqlite3 会把它当「空库」
 # 静默接受，本套件随后在空库上跑出「no such table」而非清晰报错（事故当日即如此）。
 sys.path.insert(0, BASE)
-from test_support import resolve_source_db  # noqa: E402
 
 _src_path = resolve_source_db()
 if not _src_path:
@@ -98,7 +103,7 @@ def _cleanup_test_dir():
             try: _du.DatabaseUtils.close_connection(_c)
             except Exception: pass
     except Exception: pass
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    purge_test_dir(TEST_DIR)
 
 
 import config_utils  # noqa: E402

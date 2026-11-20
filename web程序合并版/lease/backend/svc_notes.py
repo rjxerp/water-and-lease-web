@@ -5,6 +5,8 @@ from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
 from logger_module import log_error, log_info, log_warning, log_debug
+# 2026-11-20：便签字段长度上限（notes.content 曾是写放大入口）。
+from svc_validation import validate_note
 
 # ================================================================ 笔记
 def list_notes() -> List[dict]:
@@ -45,6 +47,11 @@ def save_note(note_id: Optional[int], note_name: str, content: str, username: st
     note_name = (note_name or "").strip()
     if not note_name:
         return False, "笔记名称不能为空", None
+    # 2026-11-20：笔记名 255 / 内容 1000 的硬上限（Pydantic 只挡请求体顶层，
+    # 但内部调用与将来的入口仍需这一层）。
+    err = validate_note(note_name, content)
+    if err:
+        return False, err, None
     now = _now_str()
     conn = None
     try:

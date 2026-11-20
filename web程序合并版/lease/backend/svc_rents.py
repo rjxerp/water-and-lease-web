@@ -8,7 +8,10 @@ import datetime
 from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
+from db_money_layer import normalize_amount
 from logger_module import log_error, log_info, log_warning, log_debug
+# 2026-11-20：业务字段长度 / 数值上限校验（只依赖标准库，模块级导入不会成环）。
+from svc_validation import validate_rent_record
 
 # received_rent 列（别名非白名单列）在迁移库需手动 /100
 def _fix_received_rent(cursor, rows):
@@ -156,6 +159,19 @@ def add_rent_record(data: dict, username: str) -> Tuple[bool, str]:
     contract_no = (data.get("contract_no") or "").strip()
     if not contract_no:
         return False, "合同编号不能为空"
+    # 2026-11-20：字段长度 / 数值上限（此前只有「不能为空」）。
+    err = validate_rent_record(data)
+    if err:
+        return False, err
+    # 2026-11-20（B-1 修复）：收款金额统一数值化。
+    # 原先 `data.get("amount")` 原样透传给 SQL —— 字符串型金额（'-5000'）
+    # 既绕过负数校验、又被 SQLite 亲和性转成负数真实入库（已实测复现），
+    # 字符串型正数（'5000'）则没走 ×100 元→分换算（差 100 倍）。
+    # normalize_amount 负责：转数字、拒负数、拒 bool/NaN/Inf、给中文错误提示。
+    try:
+        _amount = normalize_amount(data.get("amount"), "收款金额")
+    except ValueError as e:
+        return False, str(e)
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -168,7 +184,7 @@ def add_rent_record(data: dict, username: str) -> Tuple[bool, str]:
                 account, invoice_date, description, payment_status, house_no, payment_method, monthly_rent
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (contract_no, data.get("lessee"), data.get("tenant"),
-             data.get("receipt_date"), data.get("amount"),
+             data.get("receipt_date"), _amount,
              data.get("period_start"), data.get("period_end"),
              data.get("account"), data.get("invoice_date"),
              data.get("description"), normalize_payment_status(data.get("payment_status")),
@@ -204,6 +220,15 @@ def add_rent_record(data: dict, username: str) -> Tuple[bool, str]:
 def update_rent_record(record_id: int, data: dict, username: str) -> Tuple[bool, str]:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import PAYMENT_STATUS_SETTLED, _log_op, _rows, normalize_payment_status, recalc_contract_payment_status
+    # 2026-11-20：字段长度 / 数值上限（表述见 add_rent_record 处的说明）。
+    err = validate_rent_record(data)
+    if err:
+        return False, err
+    # 2026-11-20（B-1 修复）：收款金额统一数值化（理由同 add_rent_record）。
+    try:
+        _amount = normalize_amount(data.get("amount"), "收款金额")
+    except ValueError as e:
+        return False, str(e)
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -222,7 +247,7 @@ def update_rent_record(record_id: int, data: dict, username: str) -> Tuple[bool,
                 account=?, invoice_date=?, description=?, payment_status=?, house_no=?, payment_method=?, monthly_rent=?
                 WHERE id=?""",
             (data.get("contract_no"), data.get("lessee"), data.get("tenant"),
-             data.get("receipt_date"), data.get("amount"),
+             data.get("receipt_date"), _amount,
              data.get("period_start"), data.get("period_end"),
              data.get("account"), data.get("invoice_date"),
              data.get("description"), normalize_payment_status(data.get("payment_status")),
