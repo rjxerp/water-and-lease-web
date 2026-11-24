@@ -449,6 +449,8 @@ const App = {
     this.page = page;
     location.hash = page;
     $all(".nav-item").forEach(el => el.classList.toggle("active", el.dataset.page === page));
+    // 状态推进不再只在仪表盘：任何页面切换都先即时同步一次（1 秒节流防重复请求）
+    this.refreshContractStatuses();
     const content = $("#content");
     // 销毁旧图表
     Object.values(this.charts).forEach(c => { try { c.destroy(); } catch (e) {} });
@@ -465,6 +467,17 @@ const App = {
       case "about": this.renderAbout(content); break;
       default: this.renderDashboard(content);
     }
+  },
+
+  /* 统一触发合同状态自动推进：节流避免重复请求，后端报错时可见提示。
+     网络/登录失败静默，不阻断页面渲染；状态数据本身由后端写库时同步维护。 */
+  refreshContractStatuses: function () {
+    const now = Date.now();
+    if (this._statusSyncAt && now - this._statusSyncAt < 1000) return;
+    this._statusSyncAt = now;
+    API.post("/api/contracts/auto-update-status").then(r => {
+      if (r && r.error) toast(`合同状态自动更新未完成：${r.error}`, "error");
+    }).catch(() => {});
   },
 
   /* ---------------- 修改密码 ---------------- */
@@ -520,8 +533,6 @@ App.renderDashboard = async function (content) {
         <div class="chart-box" id="rentTrendChart"></div></div>
     </div></div>`;
   try {
-    // 先执行自动状态更新（对齐原版 loadAllData 中 checkAndUpdateExpiredContracts/OverdueContracts）
-    try { await API.post("/api/contracts/auto-update-status"); } catch (e) {}
     const [stats, trend, expiry, rentDue, renewable, reminders] = await Promise.all([
       API.get("/api/dashboard/stats"),
       API.get("/api/dashboard/rent-trend"),
@@ -705,6 +716,10 @@ document.addEventListener("DOMContentLoaded", () => {
   // 主应用（各功能模块在 contracts.js/rents.js/reports.js/basic.js/settings.js/notes.js 中挂载）
   if (document.getElementById("app")) {
     App.init();
+    // 长时间停留同一页面时低频推进状态，避免跨日后状态滞后（页面不可见时不请求）
+    setInterval(() => {
+      if (document.visibilityState === "visible") App.refreshContractStatuses();
+    }, 300000);
     // 三表明细行双击 → 合同详情弹窗（事件委托，避免每次渲染重复绑定）
     // 注意：合同管理页主表 #contractTbody 的双击已由 contracts.js 改为打开“编辑合同”，此处排除
     document.getElementById("content").addEventListener("dblclick", (e) => {
@@ -713,6 +728,8 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     // 数据变更自动刷新：合同/租金/笔记保存后广播；仪表盘当前页时防抖重渲染（对齐原版 data_updated 信号）
     window.addEventListener("lease-data-updated", () => {
+      // 合同/租金变动后即时推进一次状态（写库路径已同步维护，此处兜底口径漂移）
+      App.refreshContractStatuses();
       if (App.page === "dashboard") {
         clearTimeout(App._dashTimer);
         App._dashTimer = setTimeout(() => {

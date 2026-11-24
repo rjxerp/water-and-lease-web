@@ -424,25 +424,3 @@ class DatabaseOptimizer:
             except Exception as e:
                 logger.warning(f"更新进度时出错: {str(e)}")
     
-    def validate_connection(self, connection: Optional[sqlite3.Connection] = None) -> bool:
-        """
-        验证数据库连接是否有效
-        
-        Args:
-            connection: 要验证的数据库连接
-            
-        Returns:
-            连接是否有效
-        """
-        test_conn = connection or self._connection
-        
-        if not test_conn:
-            return False
-        
-        try:
-            cursor = test_conn.cursor()
-            cursor.execute("SELECT 1")
-            cursor.close()
-            return True
-        except Exception:
-            return False

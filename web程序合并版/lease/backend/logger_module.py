@@ -248,20 +248,6 @@ def init_logger():
     return logger
 
 # 重新加载日志配置
-def reload_logger_config():
-    """重新加载日志配置"""
-    global logger
-    
-    # 移除所有处理器
-    if logger:
-        for handler in logger.handlers[:]:
-            handler.close()
-            logger.removeHandler(handler)
-        logger = None
-    
-    # 重新初始化
-    return init_logger()
-
 # 优化控制台输出的日志处理器
 class OptimizedStreamHandler(logging.StreamHandler):
     """优化的控制台日志处理器，避免输出缓冲区溢出"""
@@ -320,14 +306,6 @@ def log_error(message, *args, **kwargs):
         message = _append_kwargs(message, kwargs)
     logger.error(message)
 
-def log_critical(message, *args, **kwargs):
-    """记录严重错误级别日志"""
-    if not logger:
-        init_logger()
-    if kwargs:
-        message = _append_kwargs(message, kwargs)
-    logger.critical(message)
-
 # 优化的异常日志记录
 def log_exception(exception, additional_info=""):
     """
@@ -371,53 +349,6 @@ def log_exception(exception, additional_info=""):
     return error_info
 
 # 异常处理装饰器
-def log_exceptions(func):
-    """函数异常处理装饰器，捕获并记录函数执行过程中的异常"""
-    def wrapper(*args, **kwargs):
-        try:
-            # 执行原始函数
-            return func(*args, **kwargs)
-        except Exception as e:
-            # 获取调用信息
-            func_name = func.__name__
-            module_name = func.__module__
-            
-            # 记录异常信息
-            log_error(f"函数 '{module_name}.{func_name}' 执行异常")
-            log_exception(e, f"调用参数: args={args}, kwargs={kwargs}")
-            
-            # 重新抛出异常以便调用者处理
-            raise
-    
-    # 保留原函数的元数据
-    wrapper.__name__ = func.__name__
-    wrapper.__doc__ = func.__doc__
-    wrapper.__module__ = func.__module__
-    
-    return wrapper
-
 # 性能监控装饰器
-def log_performance(func):
-    """函数性能监控装饰器，记录函数执行时间"""
-    def wrapper(*args, **kwargs):
-        start_time = datetime.now()
-        try:
-            result = func(*args, **kwargs)
-            return result
-        finally:
-            end_time = datetime.now()
-            execution_time = (end_time - start_time).total_seconds()
-            
-            # 只记录执行时间超过1秒的函数
-            if execution_time > 1.0:
-                log_info(f"函数 '{func.__name__}' 执行时间: {execution_time:.2f} 秒")
-    
-    # 保留原函数的元数据
-    wrapper.__name__ = func.__name__
-    wrapper.__doc__ = func.__doc__
-    wrapper.__module__ = func.__module__
-    
-    return wrapper
-
 # 确保在模块导入时初始化日志系统
 init_logger()

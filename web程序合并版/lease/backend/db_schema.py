@@ -98,6 +98,8 @@ class SchemaMixin:
                 ('contracts', 'idx_contracts_house_no', 'house_no'),
                 ('contracts', 'idx_contracts_start_date', 'start_date'),
                 ('contracts', 'idx_contracts_end_date', 'end_date'),
+                # 状态自动推进按 status + end_date 扫描，status 单列索引可显著缩小扫描范围
+                ('contracts', 'idx_contracts_status', 'status'),
                 ('houses', 'idx_houses_house_no', 'house_no'),
                 ('tenants', 'idx_tenants_tenant_name', 'tenant_name'),
                 ('operation_logs', 'idx_operation_logs_log_time', 'log_time'),

@@ -242,13 +242,16 @@ App.applyRentSort = function (sel) {
 };
 
 /* 租金表单（添加/编辑）
+   opts（可选）：{ contractNo, contract, stack }
+   - contractNo/contract：从合同详情「收取租金」入口带入当前合同，按编号预填合同关联字段
+   - stack：弹窗叠加，关闭后恢复下层合同详情
    对齐原版 ui_rent_tab.py RentRecordDialog 逻辑规则：
    - 选合同联动填充：房屋编号/承租方(乙方)/承租人/租金支付方式/月季年租金/应收总租金/合同起止期间/最近收款所属期间/收款情况
    - 收取第(全年/1-12) + 月/季 下拉 → 说明自动生成（全年租金 / 第N{月|季}租金）
    - 所属期间自动计算：全年→合同起止；无最近记录→合同开始+N月-1天；有最近记录→上次截止+1天+N月-1天
    - 收款情况自动维护：按「累计已收 vs 合同应收」判定 已结清/部分收款/未结清；编辑模式已结清→锁定可编辑字段
    - 保存校验顺序：合同→承租方→收款日期→期间非空→金额>0→期间起止顺序 */
-App.showRentForm = async function (sel, recordId) {
+App.showRentForm = async function (sel, recordId, opts) {
   let data = null;
   if (recordId) {
     try {
@@ -269,7 +272,14 @@ App.showRentForm = async function (sel, recordId) {
   let rents = [];
   try { contracts = (await API.get("/api/contracts")).data || []; } catch (e) {}
   try { rents = (await API.get("/api/rents")).data || []; } catch (e) {}
-  const findContract = (no) => contracts.find(x => x.contract_no === no) || null;
+  // 合同详情「收取租金」带入的合同资料：既作为预填来源，也作为合同列表加载失败时的兜底，
+  // 避免把已存在的合同误标成「已删除」。
+  const prefContract = (opts && opts.contract) || null;
+  const prefContractNo = (opts && opts.contractNo)
+    ? String(opts.contractNo)
+    : (prefContract ? String(prefContract.contract_no || "") : "");
+  const findContract = (no) => contracts.find(x => x.contract_no === no)
+    || (prefContract && prefContract.contract_no === no ? prefContract : null);
   // 该合同最新一条收款记录（对齐原版 ORDER BY receipt_date DESC LIMIT 1；同日取 id 大者）
   const lastRentOf = (contractNo) => {
     const list = rents.filter(x => x.contract_no === contractNo)
@@ -295,11 +305,13 @@ App.showRentForm = async function (sel, recordId) {
 
   // 对齐原版选合同对话框：只列出尚未结清的合同（未结清 + 部分收款）
   const openContracts = contracts.filter(c => c.payment_status !== "已结清");
-  const contractOptions = openContracts.map(c => `<option value="${esc(c.contract_no)}" ${v("contract_no") === c.contract_no ? "selected" : ""}>${esc(c.contract_no)} - ${esc(c.lessee)}</option>`).join("");
-  // 编辑模式且原合同不在未结清列表（已结清/已删除）：追加兜底选项，保证下拉显示记录原合同
-  const origC = recordId ? contracts.find(c => c.contract_no === v("contract_no")) : null;
-  const extraContractOpt = (recordId && v("contract_no") && !openContracts.some(c => c.contract_no === v("contract_no")))
-    ? `<option value="${esc(v("contract_no"))}" selected>${esc(v("contract_no"))} - ${origC ? esc(origC.lessee) : "已删除"}（${origC ? "已结清" : "已删除"}）</option>` : "";
+  // 预填优先级：合同详情「收取租金」带入的合同编号 > 编辑记录的原合同编号
+  const targetContractNo = prefContractNo || v("contract_no");
+  const contractOptions = openContracts.map(c => `<option value="${esc(c.contract_no)}" ${targetContractNo && c.contract_no === targetContractNo ? "selected" : ""}>${esc(c.contract_no)} - ${esc(c.lessee)}</option>`).join("");
+  // 编辑 / 合同详情预填时，目标合同不在未结清列表（已结清/接口未返回）：追加兜底选项，保证下拉显示该合同
+  const origC = targetContractNo ? findContract(targetContractNo) : null;
+  const extraContractOpt = (targetContractNo && !openContracts.some(c => c.contract_no === targetContractNo))
+    ? `<option value="${esc(targetContractNo)}" selected>${esc(targetContractNo)} - ${origC ? esc(origC.lessee) : "已删除"}（${origC ? "已结清" : "已删除"}）</option>` : "";
   const pnOptions = ['全年','1','2','3','4','5','6','7','8','9','10','11','12']
     .map(p => `<option value="${p}">${p}</option>`).join("");
   const periodTypes = ['月','季'].map(t => `<option value="${t}" ${t === "季" ? "selected" : ""}>${t}</option>`).join("");
@@ -308,7 +320,7 @@ App.showRentForm = async function (sel, recordId) {
     ? `<option value="${esc(v("account"))}" selected>${esc(v("account"))}</option>` : "";
   const accountOptions = extraAcc + ACC_OPTS.map(a => `<option value="${esc(a)}" ${v("account") === a ? "selected" : ""}>${esc(a)}</option>`).join("");
 
-  const selContract = findContract(v("contract_no"));
+  const selContract = findContract(targetContractNo || v("contract_no"));
 
   openModal(recordId ? `编辑租金记录 #${recordId}` : "添加租金记录", `
   <div class="form-grid">
@@ -372,7 +384,7 @@ App.showRentForm = async function (sel, recordId) {
   <div class="form-actions">
     <button class="btn" onclick="closeModal()">取消</button>
     <button class="btn btn-primary" id="rSaveBtn">保存</button>
-  </div>`, { wide: true });
+  </div>`, { wide: true, stack: !!(opts && opts.stack) });
 
   const $n = (id) => $("#" + id);
   let curContract = selContract;
@@ -531,7 +543,8 @@ App.showRentForm = async function (sel, recordId) {
       toast(r.message, "success");
       window.dispatchEvent(new CustomEvent("lease-data-updated"));
       closeModal();
-      App.loadRents(sel);
+      // 从合同详情进入时无租金列表 sel，关闭弹窗恢复合同详情即可，不刷新不存在的列表
+      if (sel && sel.tbody) App.loadRents(sel);
     } catch (e) { toast(e.message, "error"); }
     finally { setLoading(btn, false); }
   });

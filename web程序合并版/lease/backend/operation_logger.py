@@ -425,58 +425,6 @@ def record_operation(user_id=None, username=None, operation_module=None,
         detail=detail
     )
 
-def record_login(username, success=True, detail=None):
-    """记录登录操作（简便函数）"""
-    operation_logger.log_login(username, success=success, detail=detail)
-
-def record_logout(username, detail=None):
-    """记录退出登录操作（简便函数）"""
-    operation_logger.log_logout(username, detail=detail)
-
-def record_password_change(username, success=True, detail=None):
-    """记录密码修改操作（简便函数）"""
-    operation_logger.log_password_change(username, success=success, detail=detail)
-
-def record_contract_operation(username, contract_no, operation_type, success=True, detail=None):
-    """记录合同操作（简便函数）"""
-    operation_logger.log_contract_operation(
-        username=username,
-        contract_no=contract_no,
-        operation_type=operation_type,
-        success=success,
-        detail=detail
-    )
-
-def record_rent_record_operation(username, contract_no, operation_type, success=True, detail=None):
-    """记录租金记录操作（简便函数）"""
-    operation_logger.log_rent_record_operation(
-        username=username,
-        contract_no=contract_no,
-        operation_type=operation_type,
-        success=success,
-        detail=detail
-    )
-
-def record_system_setting_change(username, setting_name, old_value, new_value, success=True):
-    """记录系统设置变更（简便函数）"""
-    operation_logger.log_system_setting_change(
-        username=username,
-        setting_name=setting_name,
-        old_value=old_value,
-        new_value=new_value,
-        success=success
-    )
-
-def record_note_operation(username, note_name, operation_type, success=True, detail=None):
-    """记录笔记操作（简便函数）"""
-    operation_logger.log_note_operation(
-        username=username,
-        note_name=note_name,
-        operation_type=operation_type,
-        success=success,
-        detail=detail
-    )
-
 def get_operation_logs(start_date=None, end_date=None, username=None, 
                       operation_module=None, limit=100, offset=0):
     """获取操作日志（简便函数）"""
@@ -489,12 +437,3 @@ def get_operation_logs(start_date=None, end_date=None, username=None,
         offset=offset
     )
 
-def record_security_event(username, event_type, success=True, detail=None):
-    """记录安全事件（简便函数）"""
-    operation_logger.log_operation(
-        username=username,
-        operation_module='安全事件',
-        operation_content=event_type,
-        operation_result='成功' if success else '失败',
-        detail=detail
-    )

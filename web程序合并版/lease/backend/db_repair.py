@@ -169,32 +169,6 @@ class RepairMixin:
         return state
 
     @staticmethod
-    def _is_database_corrupted(db_path):
-        """兼容旧接口：**仅当确认「内容损坏」**时返回 True。
-
-        红线：旧实现把"打不开"也判成 True（`except Exception: return True`），
-        这是本次修复要根除的行为 —— 它会让权限/占用问题触发备份复制风暴。
-        权限/占用现在返回 False（状态为 inaccessible），不再进入修复流程。
-
-        Args:
-            db_path (str): 数据库文件路径
-
-        Returns:
-            bool: 确认损坏返回 True，其余（含不可达）返回 False
-        """
-        # 延迟导入：避免与 db_utils 的循环依赖（mixin 无法在模块级 import db_utils —— 此时 DatabaseUtils 类尚未定义）。
-        from db_utils import DatabaseUtils
-        return DatabaseUtils._get_database_state(db_path) == DatabaseUtils.DB_STATE_CORRUPTED
-
-    @staticmethod
-    def _do_check_database_corrupted(db_path):
-        """兼容旧接口：实际的完整性检查（无缓存），返回 bool。"""
-        # 延迟导入：避免与 db_utils 的循环依赖（mixin 无法在模块级 import db_utils —— 此时 DatabaseUtils 类尚未定义）。
-        from db_utils import DatabaseUtils
-        return (DatabaseUtils._probe_database_state(db_path)
-                == DatabaseUtils.DB_STATE_CORRUPTED)
-
-    @staticmethod
     def _unique_backup_path(db_path):
         """生成不冲突的备份文件名：{db}.backup_{时间戳}[_{序号}]"""
         base = f"{db_path}.backup_{int(time.time())}"

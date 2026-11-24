@@ -8,13 +8,26 @@ App.renderContracts = function (content) {
   <div class="panel">
     <div class="toolbar">
       <input type="search" id="cSearch" placeholder="搜索合同编号/承租方/房屋位置等" style="width:240px">
-      <label class="check-inline"><input type="checkbox" id="cSt1" value="执行中" checked> 执行中</label>
-      <label class="check-inline"><input type="checkbox" id="cSt2" value="已完成"> 已完成</label>
-      <label class="check-inline"><input type="checkbox" id="cSt4" value="已中止"> 已中止</label>
-      <label class="check-inline"><input type="checkbox" id="cSt3" value="已逾期"> 已逾期</label>
-      <label class="check-inline"><input type="checkbox" id="cPay1" value="已结清"> 已结清</label>
-      <label class="check-inline"><input type="checkbox" id="cPay3" value="部分收款"> 部分收款</label>
-      <label class="check-inline"><input type="checkbox" id="cPay2" value="未结清"> 未结清</label>
+      <div class="status-groups">
+        <div class="status-group-box">
+          <div class="status-group-title">合同状态：</div>
+          <div class="status-group-options">
+            <label class="check-inline"><input type="checkbox" id="cSt1" value="执行中"> 执行中</label>
+            <label class="check-inline"><input type="checkbox" id="cSt2" value="已完成"> 已完成</label>
+            <label class="check-inline"><input type="checkbox" id="cSt4" value="已中止"> 已中止</label>
+            <label class="check-inline"><input type="checkbox" id="cSt3" value="已逾期"> 已逾期</label>
+          </div>
+        </div>
+        <div class="status-group-box">
+          <div class="status-group-title">收款状态：</div>
+          <div class="status-group-options">
+            <label class="check-inline"><input type="checkbox" id="cPay1" value="已结清"> 已结清</label>
+            <label class="check-inline"><input type="checkbox" id="cPay3" value="部分收款"> 部分收款</label>
+            <label class="check-inline"><input type="checkbox" id="cPay2" value="未结清"> 未结清</label>
+          </div>
+        </div>
+        <label class="check-inline status-all-toggle" title="勾选：全部选中；取消：全部取消"><input type="checkbox" id="cAllStatus"> 全部选中/全部取消</label>
+      </div>
       <label>起租日期: <input type="date" id="cStartDateFrom" value="${yearStartStr()}"></label>
       <label>到期日期: <input type="date" id="cEndDateTo" value="${yearEndStr()}"></label>
       <span class="spacer"></span>
@@ -56,7 +69,9 @@ App.renderContracts = function (content) {
   </div>`;
   const sel = {
     search: $("#cSearch"), st1: $("#cSt1"), st2: $("#cSt2"), st3: $("#cSt3"), st4: $("#cSt4"),
-    pay1: $("#cPay1"), pay2: $("#cPay2"), pay3: $("#cPay3"),
+    pay1: $("#cPay1"), pay2: $("#cPay2"), pay3: $("#cPay3"), allStatus: $("#cAllStatus"),
+    // 状态总控覆盖的 7 个复选框（合同状态 4 个 + 收款状态 3 个），顺序与页面一致
+    statusBoxes: [$("#cSt1"), $("#cSt2"), $("#cSt4"), $("#cSt3"), $("#cPay1"), $("#cPay3"), $("#cPay2")],
     // 日期条件：对应后端 start_date_from / end_date_to（语义：合同租期与查询区间有交集）
     startDate: $("#cStartDateFrom"), endDate: $("#cEndDateTo"),
     btn: $("#cSearchBtn"), reset: $("#cReset"), add: $("#cAdd"),
@@ -76,10 +91,29 @@ App.renderContracts = function (content) {
       App.applyContractSort(sel);
     });
   });
+  // 状态总控：勾上 → 7 个状态项全选；取消 → 全不选。
+  // 反向同步：任一状态项变化后按「是否全选」刷新总控，保证开关与子项始终一致。
+  const syncStatusAll = () => {
+    const boxes = sel.statusBoxes.filter(Boolean);
+    const all = boxes.length > 0 && boxes.every(c => c.checked);
+    const some = boxes.some(c => c.checked);
+    sel.allStatus.checked = all;
+    // 部分选中时用半选态直观表达（不影响 checked 语义，点击仍切换全选/全不选）
+    sel.allStatus.indeterminate = !all && some;
+  };
+  if (sel.allStatus) {
+    sel.allStatus.addEventListener("change", () => {
+      sel.statusBoxes.forEach(c => { if (c) c.checked = sel.allStatus.checked; });
+      sel.allStatus.indeterminate = false;
+    });
+    sel.statusBoxes.forEach(c => { if (c) c.addEventListener("change", syncStatusAll); });
+    syncStatusAll(); // 初始同步：默认全部未勾选 → 总控未勾选、无半选态
+  }
   sel.btn.addEventListener("click", () => App.searchContracts(sel));
   sel.reset.addEventListener("click", () => {
-    sel.search.value = ""; sel.st1.checked = true; sel.st2.checked = false; sel.st3.checked = false; sel.st4.checked = false;
+    sel.search.value = ""; sel.st1.checked = false; sel.st2.checked = false; sel.st3.checked = false; sel.st4.checked = false;
     sel.pay1.checked = false; sel.pay2.checked = false; sel.pay3.checked = false;
+    syncStatusAll(); // 重置回到无状态筛选（与初始渲染一致），总控同步为未勾选
     // 日期条件恢复为当前年度首日 / 末日
     sel.startDate.value = yearStartStr(); sel.endDate.value = yearEndStr();
     App.loadContracts(sel);
@@ -358,9 +392,12 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
   // 房屋：默认空白（新增/续签时不预选任何房屋，需用户自行选择；编辑时回显原值）
   const houseOptions = `<option value="" ${v("house_no") ? "" : "selected"}>请选择房屋</option>` +
     houses.data.map(h => `<option value="${esc(h.house_no)}" ${v("house_no") === h.house_no ? "selected" : ""}>${esc(h.house_no)} - ${esc(h.house_location)}</option>`).join("");
-  // 承租方（乙方）下拉：选项显示承租方名称，值=联系人姓名（对齐原版 select_tenant 填充 tenant=contact_person）
+  // 承租人(乙方)下拉：展示/取值/回填统一取「承租人资料表.联系人」列（contact_person），
+  // 与提交时的 tenant 字段口径一致；承租方名称(tenant_name)由联动填入旁边的「承租方」框，不再作为选项文本。
+  // 联系人为空时给占位文本，避免出现看不见的空选项（value 仍为空，保存校验照常拦截）。
+  const tenantLabel = (t) => esc(t.contact_person || "（未填联系人）");
   const tenantOptions = `<option value="" ${v("tenant") ? "" : "selected"}>请选择承租人</option>` +
-    tenants.data.map(t => `<option value="${esc(t.contact_person || "")}" ${v("tenant") === t.contact_person ? "selected" : ""}>${esc(t.tenant_name)}</option>`).join("");
+    tenants.data.map(t => `<option value="${esc(t.contact_person || "")}" ${v("tenant") === t.contact_person ? "selected" : ""}>${tenantLabel(t)}</option>`).join("");
   const tenantExtra = (v("tenant") && !tenants.data.some(t => t.contact_person === v("tenant")))
     ? `<option value="${esc(v("tenant"))}" selected>${esc(v("tenant"))}</option>` : "";
   // 出租方下拉：添加/续签模式默认选中 is_default=1 的出租人（对齐原版 fillDefaultLandlordInfo）
@@ -424,7 +461,7 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
       <div class="form-group"><label>收款情况</label>
         <div style="display:flex;gap:6px;align-items:center">
           <input type="text" id="fPayStatus" value="${isRenewPrefill ? "未结清" : payLocked ? "已结清" : v("payment_status") || "未结清"}" readonly style="color:#c62828;font-weight:bold;border:1px solid #c62828;text-align:center;flex:1;min-width:0">
-          ${isEdit ? '<button type="button" class="btn btn-sm" id="fPayDetailBtn" style="white-space:nowrap;flex-shrink:0">详情</button>' : ""}
+          ${isEdit ? '<button type="button" class="btn btn-sm" id="fPayDetailBtn" style="white-space:nowrap;flex-shrink:0">详情</button><button type="button" class="btn btn-sm" id="fCollectRentBtn" style="white-space:nowrap;flex-shrink:0">收取租金</button>' : ""}
         </div></div>
       ${data && !isRenewPrefill && v("status") === "已完成" ? `<div class="form-group"><label>续签状态</label><input type="text" value="${esc(v("is_renewed") || "未续签")}" readonly></div>` : ""}
     </div>
@@ -523,15 +560,23 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
   if (payLocked) {
     // 对齐原版 lockAllFields：收款已结清的合同编辑时锁定全部表单字段
     $all("input, select, textarea, button", $("#modalBody")).forEach(el => {
-      // 中止勾选（fSuspend）、保存按钮、取消按钮与收款情况「详情」按钮保持可操作
-      //（取消须始终可点击关闭弹窗；详情为只读查看入口，已结清时也应可查看收款明细）
-      if (el.id !== "fSaveBtn" && el.id !== "fSuspend" && el.id !== "fCancelBtn" && el.id !== "fPayDetailBtn") el.disabled = true;
+      // 中止勾选（fSuspend）、保存按钮、取消按钮、收款情况「详情」与「收取租金」按钮保持可操作
+      //（取消须始终可点击关闭弹窗；详情为只读查看入口，已结清时也应可查看收款明细；
+      //  收取租金仅打开独立的新增弹窗，不修改当前被锁定的合同字段）
+      if (el.id !== "fSaveBtn" && el.id !== "fSuspend" && el.id !== "fCancelBtn" && el.id !== "fPayDetailBtn" && el.id !== "fCollectRentBtn") el.disabled = true;
     });
   }
 
   // 收款情况「详情」按钮：与列表操作列「收款明细」按钮行为完全一致（打开收款明细弹窗）
   const payDetailBtn = $("#fPayDetailBtn");
   if (payDetailBtn) payDetailBtn.addEventListener("click", () => App.showPayments(contractNo));
+
+  // 「收取租金」按钮：按当前合同编号直接打开「添加租金记录」弹窗并预填该合同资料。
+  // opts.stack 让租金弹窗叠在合同详情之上，取消/保存后原样回到合同详情（保留已填字段与附件）。
+  const collectRentBtn = $("#fCollectRentBtn");
+  if (collectRentBtn) collectRentBtn.addEventListener("click", () => {
+    App.showRentForm(null, null, { contractNo, contract: data, stack: true });
+  });
 
   /* ------------------------------------------------------------
      合同文件（附件）字段
@@ -669,9 +714,9 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
         const sel = $("#fTenant");
         const cur = sel.value;
         const persons = fresh.map(t => t.contact_person || "");
-        sel.innerHTML = '<option value="">请选择承租人</option>' +
-          fresh.map(t => `<option value="${esc(t.contact_person || "")}">${esc(t.tenant_name)}</option>`).join("") +
-          ((cur && !persons.includes(cur)) ? `<option value="${esc(cur)}">${esc(cur)}</option>` : "");
+          sel.innerHTML = '<option value="">请选择承租人</option>' +
+            fresh.map(t => `<option value="${esc(t.contact_person || "")}">${tenantLabel(t)}</option>`).join("") +
+            ((cur && !persons.includes(cur)) ? `<option value="${esc(cur)}">${esc(cur)}</option>` : "");
         // 后端 POST 只返回 message，用保存前后的 id 差集定位本次新增的承租人
         const added = fresh.slice().reverse().find(t => !knownIds.has(String(t.id)));
         if (added && added.contact_person) {
@@ -736,7 +781,8 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
     }).catch(() => {});
   }
 
-  // 中止勾选：勾选后合同状态自动置为"已中止"，并解锁截止日期/保存按钮/备注（允许对已结清/锁定合同执行中止并补充备注）
+  // 中止勾选：勾选 → 已中止并解锁截止日期/备注/保存（含已结清锁定合同的例外）；
+  // 取消勾选 → 恢复执行中（原状态本就是已中止时不能回填自身，否则界面无法恢复）
   const suspendEl = $("#fSuspend");
   if (suspendEl) {
     suspendEl.addEventListener("change", () => {
@@ -750,7 +796,9 @@ App.showContractForm = async function (sel, contractNo, prefillData) {
         saveBtn.disabled = false;
         if (remarksEl) remarksEl.disabled = false;   // 勾选中止后备注恢复可编辑
       } else {
-        statusSel.value = statusVal;
+        // 取消中止 = 恢复执行中：已中止合同若回填 statusVal 仍是「已中止」，
+        // 界面上就再也无法恢复；原状态非中止（如已完成被临时中止）则恢复原值。
+        statusSel.value = statusVal === "已中止" ? "执行中" : statusVal;
         if (payLocked) {
           endDateEl.disabled = true;
           saveBtn.disabled = true;

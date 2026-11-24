@@ -74,36 +74,6 @@ class ConfigManager:
         return default_path
     
     @classmethod
-    def set_config_path(cls, config_path):
-        """动态设置配置文件路径
-        
-        Args:
-            config_path (str): 新的配置文件路径，可以是相对路径或绝对路径
-            
-        Returns:
-            bool: 设置是否成功
-        """
-        try:
-            # 验证路径是否有效
-            if config_path:
-                # 确保目录存在
-                config_dir = os.path.dirname(config_path)
-                if config_dir and not os.path.exists(config_dir):
-                    os.makedirs(config_dir, exist_ok=True)
-                
-                # 设置为绝对路径
-                cls._current_config_path = os.path.abspath(config_path)
-                log_info(f"配置文件路径已更改为: {cls._current_config_path}")
-            else:
-                # 清除手动设置的路径，恢复默认搜索逻辑
-                cls._current_config_path = None
-                log_info("配置文件路径已重置为默认值")
-            return True
-        except Exception as e:
-            log_error(f"设置配置文件路径失败: {str(e)}")
-            return False
-    
-    @classmethod
     def load_config(cls):
         """加载配置文件
         
@@ -219,23 +189,6 @@ class ConfigManager:
             config['database_path'] = os.path.abspath(db_path)
         else:
             config['database_path'] = None
-        return cls.save_config(config)
-    
-    @classmethod
-    def update_logging_config(cls, logging_config):
-        """更新日志配置
-        
-        Args:
-            logging_config (dict): 要更新的日志配置
-            
-        Returns:
-            bool: 保存是否成功
-        """
-        config = cls.load_config()
-        # 合并日志配置
-        if 'logging' not in config:
-            config['logging'] = {}
-        config['logging'].update(logging_config)
         return cls.save_config(config)
     
     @staticmethod

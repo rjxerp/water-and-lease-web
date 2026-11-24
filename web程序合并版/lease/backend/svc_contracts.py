@@ -144,7 +144,7 @@ def _calc_rents(sign_date, start_date, end_date, monthly_rent):
 
 def add_contract(data: dict, username: str) -> Tuple[bool, str]:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
-    from services import _log_op, normalize_payment_status
+    from services import _log_op, normalize_contract_status, normalize_payment_status
     contract_no = (data.get("contract_no") or "").strip()
     if not contract_no:
         return False, "合同编号不能为空"
@@ -152,6 +152,11 @@ def add_contract(data: dict, username: str) -> Tuple[bool, str]:
     err = validate_contract(data)
     if err:
         return False, err
+    # 与编辑入口同一白名单，防绕过 UI 写入非法状态。
+    try:
+        status = normalize_contract_status(data.get("status"), "执行中")
+    except ValueError as e:
+        return False, str(e)
     # 2026-11-20（B-1 修复）：金额字段统一数值化（在 float()/_calc_rents 之前）。
     # 原先 monthly_rent 直接 float(...)、deposit / quarterly_rent / water_fee /
     # electricity_fee 用 `data.get(x) or 0` 原样透传 —— 字符串型金额（'-5000'）
@@ -202,7 +207,7 @@ def add_contract(data: dict, username: str) -> Tuple[bool, str]:
          data.get("house_no"), data.get("house_location"), data.get("house_area"),
          data.get("lessor"), data.get("legal_representative"), data.get("person_in_charge"), data.get("contact_phone"),
          data.get("lessee"), data.get("tenant"), data.get("tenant_id"), data.get("tenant_phone"),
-         data.get("start_date"), data.get("end_date"), data.get("status") or "执行中", data.get("payment_method"),
+         data.get("start_date"), data.get("end_date"), status, data.get("payment_method"),
          monthly_rent, total_rent, annual_rent, deposit,
          data.get("usage"), data.get("utility_method"), water_fee, electricity_fee,
          data.get("remarks"), quarterly_rent, data.get("house_type"), data.get("attachment_path"),
@@ -248,6 +253,13 @@ def update_contract(contract_no: str, data: dict, username: str) -> Tuple[bool, 
     sign_year_month, annual_rent, total_rent = _calc_rents(
         data.get("sign_date"), data.get("start_date"), data.get("end_date"), monthly_rent
     )
+    # 状态白名单：表单里「合同状态」下拉是禁用的，但后端不能因此信任入参，
+    # 否则可直接构造 PUT 写入任意 ≤64 字符的非法状态，污染统计与报表口径。
+    try:
+        from services import normalize_contract_status
+        status = normalize_contract_status(data.get("status"), "执行中")
+    except ValueError as e:
+        return False, str(e)
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
@@ -264,7 +276,7 @@ def update_contract(contract_no: str, data: dict, username: str) -> Tuple[bool, 
          data.get("house_no"), data.get("house_location"), data.get("house_area"),
          data.get("lessor"), data.get("legal_representative"), data.get("person_in_charge"), data.get("contact_phone"),
          data.get("lessee"), data.get("tenant"), data.get("tenant_id"), data.get("tenant_phone"),
-         data.get("start_date"), data.get("end_date"), data.get("status") or "执行中", data.get("payment_method"),
+         data.get("start_date"), data.get("end_date"), status, data.get("payment_method"),
          monthly_rent, total_rent, annual_rent, deposit,
          data.get("usage"), data.get("utility_method"), water_fee, electricity_fee,
          data.get("remarks"), data.get("attachment_path"), contract_no))

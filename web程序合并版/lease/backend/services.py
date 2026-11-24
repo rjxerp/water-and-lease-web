@@ -124,10 +124,6 @@ def _rows(cursor):
     return cursor.fetchall()
 
 
-def _fmt_date(d):
-    return d.isoformat() if isinstance(d, (datetime.date, datetime.datetime)) else (str(d) if d else "")
-
-
 def _now_str():
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -199,53 +195,84 @@ def recalc_contract_payment_status(conn, contract_no) -> Optional[str]:
     return status
 
 
-def auto_update_contract_statuses(username: str = "") -> dict:
-    """自动更新合同状态（对齐原版 main.py checkAndUpdateExpiredContracts / checkAndUpdateOverdueContracts）
+# 合同状态合法取值（Web 版与桌面版一致）；后端唯一白名单，防绕过前端禁用下拉写入任意状态。
+VALID_CONTRACT_STATUSES = ("执行中", "已完成", "已逾期", "已中止")
 
-    原版行为（main.py:1818-1964）：
-    1. 执行中 且 end_date <= 今天 且 payment_status='已结清' → status 改为 '已完成'
-    2. 执行中 且 end_date <= 今天 且 payment_status <> '已结清'（未结清/部分收款）→ status 改为 '已逾期'
-    返回 {'expired': [...], 'overdue': [...]} 供前端提示。
+
+def normalize_contract_status(value, default="执行中") -> str:
+    """归一化合同状态：合法值原样返回；空值走默认值；非法值明确拒绝。"""
+    s = value.strip() if isinstance(value, str) else ""
+    if not s:
+        return default
+    if s not in VALID_CONTRACT_STATUSES:
+        raise ValueError(f"合同状态无效：{s}（应为 {'/'.join(VALID_CONTRACT_STATUSES)}）")
+    return s
+
+
+def derive_contract_status(current_status, payment_status, end_date, today=None,
+                           is_renewed="", settled_period_end=None) -> str:
+    """合同状态推导的唯一真源：按优先级决定合同应处状态。
+
+    优先级（高 → 低）：
+      1. 已中止：人工终止态，任何自动逻辑都不得改写（防收款结清覆盖人工决策）
+      2. 已续签且已完成：续签产生的终态，不因收款增减回退
+      3. 已结清且本次收款期间截止 ≤ 今天 → 已完成（支持提前收清全期）
+      4. 合同 end_date ≤ 今天 → 已结清则已完成，否则已逾期
+      5. 其余 → 执行中
+
+    settled_period_end 只在「本次租金记录变动」时传入；到期扫描与删除回退不传，
+    从而让删除收款后能按当前合同到期日与收款状态正确回退。
+    """
+    today = today or datetime.date.today().isoformat()
+    if current_status == "已中止":
+        return "已中止"
+    if is_renewed == "已续签" and current_status == "已完成":
+        return "已完成"
+    if (payment_status == PAYMENT_STATUS_SETTLED and settled_period_end
+            and str(settled_period_end)[:10] <= str(today)):
+        return "已完成"
+    if end_date and str(end_date)[:10] <= str(today):
+        return "已完成" if payment_status == PAYMENT_STATUS_SETTLED else "已逾期"
+    return "执行中"
+
+
+def auto_update_contract_statuses(username: str = "") -> dict:
+    """自动更新合同状态（对齐原版 checkAndUpdateExpiredContracts / OverdueContracts）
+
+    统一走 derive_contract_status，只扫描「执行中」且已到期的合同：
+      - 已结清 → 已完成；未结清/部分收款 → 已逾期
+    已中止、已完成、已逾期一律不再被本函数改写；已续签终态同样受保护。
+    返回 {'expired': [...], 'overdue': [...], 'error'?: str}；error 用于前端提示。
     """
     result = {"expired": [], "overdue": []}
     conn = None
     try:
         conn = DatabaseUtils.get_connection()
         if conn is None:
+            result["error"] = "无法获取数据库连接"
             return result
         cursor = conn.cursor()
         today = datetime.date.today().isoformat()
-
-        # 1) 到期且已结清 → 已完成
+        # 单次扫描取代原两条几乎相同的 SQL；条件与推导函数同源，避免口径漂移。
         cursor.execute("""
-            SELECT contract_no, house_no FROM contracts
-            WHERE status = '执行中' AND end_date <= ? AND payment_status = '已结清'
+            SELECT contract_no, house_no, payment_status, end_date
+            FROM contracts
+            WHERE status = '执行中' AND end_date IS NOT NULL AND end_date != '' AND end_date <= ?
             ORDER BY end_date ASC
         """, (today,))
-        expired = cursor.fetchall()
-        if expired:
-            cursor.execute("""
-                UPDATE contracts SET status = '已完成'
-                WHERE status = '执行中' AND end_date <= ? AND payment_status = '已结清'
-            """, (today,))
-            result["expired"] = [{"contract_no": r[0], "house_no": r[1]} for r in expired]
-
-        # 2) 到期且未结清（含「部分收款」）→ 已逾期
-        cursor.execute("""
-            SELECT contract_no, house_no FROM contracts
-            WHERE status = '执行中' AND end_date <= ? AND payment_status != '已结清'
-            ORDER BY end_date ASC
-        """, (today,))
-        overdue = cursor.fetchall()
-        if overdue:
-            cursor.execute("""
-                UPDATE contracts SET status = '已逾期'
-                WHERE status = '执行中' AND end_date <= ? AND payment_status != '已结清'
-            """, (today,))
-            result["overdue"] = [{"contract_no": r[0], "house_no": r[1]} for r in overdue]
-
-        conn.commit()
-        if (result["expired"] or result["overdue"]) and username:
+        rows = cursor.fetchall()
+        for contract_no, house_no, pay_status, end_date in rows:
+            target = derive_contract_status("执行中", pay_status, end_date, today=today)
+            if target == "执行中":
+                continue
+            cursor.execute("UPDATE contracts SET status = ? WHERE contract_no = ? AND status = '执行中'",
+                           (target, contract_no))
+            if not cursor.rowcount:
+                continue
+            result["expired" if target == "已完成" else "overdue"].append(
+                {"contract_no": contract_no, "house_no": house_no})
+        if result["expired"] or result["overdue"]:
+            conn.commit()
             detail = []
             if result["expired"]:
                 detail.append(f"已完成 {len(result['expired'])} 个到期已结清合同")
@@ -253,13 +280,15 @@ def auto_update_contract_statuses(username: str = "") -> dict:
                 detail.append(f"已逾期 {len(result['overdue'])} 个到期未结清合同")
             _log_op(username, "合同管理", "自动更新合同状态", "成功", "; ".join(detail))
         return result
-    except Exception:
+    except Exception as e:
         try:
             if conn:
                 conn.rollback()
-        except Exception as e:
-            # 回滚失败说明连接已不可用，且本次操作的结果已不确定 —— 必须留痕。
-            log_warning(f"操作异常后回滚失败（连接可能已损坏）: {e}")
+        except Exception as rollback_err:
+            # 回滚失败说明连接已不可用，且本次操作结果已不确定 —— 必须留痕。
+            log_warning(f"操作异常后回滚失败（连接可能已损坏）: {rollback_err}")
+        log_warning(f"auto_update_contract_statuses 失败: {e}")
+        result["error"] = f"自动更新合同状态失败：{e}"
         return result
     finally:
         if conn:

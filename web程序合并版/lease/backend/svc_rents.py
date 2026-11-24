@@ -153,6 +153,34 @@ def recalc_all_payment_statuses(username: str = "") -> Tuple[bool, str, dict]:
         if conn:
             DatabaseUtils.close_connection(conn)
 
+def _sync_contract_status_after_rent(conn, contract_no, period_end=None):
+    """收款变动后同步合同状态（唯一入口，统一走 services.derive_contract_status）。
+
+    period_end 为本次收款记录的所属期间截止；删除记录或记录改挂到别的合同时不传，
+    按当前到期日与收款状态重新推导，从而实现「删收款 → 状态回退」。
+    异常只留痕、不阻断收款业务本身。
+    """
+    from services import _rows, derive_contract_status
+    try:
+        q = DatabaseUtils.execute_query(
+            conn,
+            "SELECT status, payment_status, end_date, is_renewed FROM contracts WHERE contract_no = ?",
+            (contract_no,))
+        rows = _rows(q) if q else []
+        if not rows:
+            return None
+        cur_status, pay_status, end_date, renewed = rows[0]
+        target = derive_contract_status(cur_status, pay_status, end_date,
+                                        is_renewed=renewed, settled_period_end=period_end or None)
+        if target != cur_status:
+            conn.cursor().execute("UPDATE contracts SET status = ? WHERE contract_no = ?",
+                                  (target, contract_no))
+        return target
+    except Exception as e:
+        log_warning(f"合同 {contract_no} 收款后状态同步失败: {e}")
+        return None
+
+
 def add_rent_record(data: dict, username: str) -> Tuple[bool, str]:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。
     from services import PAYMENT_STATUS_SETTLED, _log_op, normalize_payment_status, recalc_contract_payment_status
@@ -193,16 +221,10 @@ def add_rent_record(data: dict, username: str) -> Tuple[bool, str]:
                 conn.rollback()
                 return False, "租金记录数据不完整或违反完整性约束"
             # 收款状态一律由「累计已收 vs 合同应收」重算，不采信前端传入值
-            new_status = recalc_contract_payment_status(conn, contract_no)
-            # 若重算后已结清且期间截止 ≤ 今天，合同状态改为已完成
-            if new_status == PAYMENT_STATUS_SETTLED:
-                try:
-                    period_end = datetime.datetime.strptime(data.get("period_end", ""), "%Y-%m-%d").date()
-                    if period_end <= datetime.date.today():
-                        conn.cursor().execute("UPDATE contracts SET status = '已完成' WHERE contract_no = ?", (contract_no,))
-                except Exception as e:
-                    # 已结清却没把合同改"已完成"，用户会看到状态不一致，必须留痕。
-                    log_warning(f"合同 {contract_no} 已结清但状态回写失败: {e}")
+            recalc_contract_payment_status(conn, contract_no)
+            # 合同状态统一推导：已中止/已续签终态不再被收款回写覆盖；
+            # 已结清且本次收款期间截止 ≤ 今天 → 已完成，其余按合同到期日判定。
+            _sync_contract_status_after_rent(conn, contract_no, data.get("period_end"))
             conn.commit()
             _log_op(username, "租金管理", "添加租金记录", "成功",
                     f"合同编号: {contract_no}, 收款日期: {data.get('receipt_date')}, 金额: {data.get('amount')}")
@@ -256,17 +278,13 @@ def update_rent_record(record_id: int, data: dict, username: str) -> Tuple[bool,
                 conn.rollback()
                 return False, "更新失败（数据可能不合法）"
             new_no = data.get("contract_no")
-            new_status = recalc_contract_payment_status(conn, new_no)
+            recalc_contract_payment_status(conn, new_no)
             if old_no and old_no != new_no:
                 recalc_contract_payment_status(conn, old_no)
-            if new_status == PAYMENT_STATUS_SETTLED:
-                try:
-                    period_end = datetime.datetime.strptime(data.get("period_end", ""), "%Y-%m-%d").date()
-                    if period_end <= datetime.date.today():
-                        conn.cursor().execute("UPDATE contracts SET status = '已完成' WHERE contract_no = ?", (data.get("contract_no"),))
-                except Exception as e:
-                    # 同上。
-                    log_warning(f"合同 {data.get('contract_no')} 已结清但状态回写失败: {e}")
+            # 新合同带本次收款期间；旧合同（记录已迁走）不带期间，按当前口径重判
+            _sync_contract_status_after_rent(conn, new_no, data.get("period_end"))
+            if old_no and old_no != new_no:
+                _sync_contract_status_after_rent(conn, old_no)
             conn.commit()
             _log_op(username, "租金管理", "编辑租金记录", "成功", f"记录ID: {record_id}")
             return True, "租金记录更新成功"
@@ -289,9 +307,12 @@ def delete_rent_record(record_id: int, username: str) -> Tuple[bool, str]:
         q = DatabaseUtils.execute_query(conn, "SELECT contract_no FROM rent_records WHERE id = ?", (record_id,))
         qrows = _rows(q) if q else []
         DatabaseUtils.execute_query(conn, "DELETE FROM rent_records WHERE id = ?", (record_id,))
-        # 删除后重算该合同及其剩余收款记录的收款状态，避免合同列表仍显示旧状态
+        # 删除后重算该合同及其剩余收款记录的收款状态；再按统一口径回退合同状态
+        #（已中止/已续签终态受保护，避免删一笔收款把人工决策或续签结果冲掉）
         if qrows:
-            recalc_contract_payment_status(conn, qrows[0][0])
+            no = qrows[0][0]
+            recalc_contract_payment_status(conn, no)
+            _sync_contract_status_after_rent(conn, no)
         conn.commit()
         _log_op(username, "租金管理", "删除租金记录", "成功", f"记录ID: {record_id}")
         return True, "租金记录删除成功"

@@ -378,7 +378,9 @@ App.deleteBasic = async function (reload, url, id, name) {
   } catch (e) { toast(e.message, "error"); }
 };
 
-/* 通用 Excel 导入（房屋/承租人，对齐原版 importHouseFromExcel / importTenantFromExcel） */
+/* 通用 Excel 导入（房屋/承租人，对齐原版 importHouseFromExcel / importTenantFromExcel）
+   失败明细：后端逐行调用 add_* 去重，重复行会进 failed 数组；原先只 toast 汇总，
+   用户误以为「只读了前 N 行」。现在有失败项时弹窗逐行展示 Excel 行号与原因。 */
 App.importBasicExcel = function (reload, url, name, requiredCols) {
   const input = document.createElement("input");
   input.type = "file";
@@ -390,8 +392,32 @@ App.importBasicExcel = function (reload, url, name, requiredCols) {
     toast(`正在导入${name}...`);
     try {
       const r = await API.request("POST", url, fd, true);
-      toast(r.message, "success");
       reload();
+      const failed = Array.isArray(r.failed) ? r.failed : [];
+      if (!failed.length) {
+        toast(r.message, "success");
+        return;
+      }
+      // failed 由后端 failed.append((行号, 原因)) 序列化而来 → [[line, reason], ...]
+      const MAX_SHOW = 200;
+      const rows = failed.slice(0, MAX_SHOW).map(item => {
+        const line = Array.isArray(item) ? item[0] : "?";
+        const reason = Array.isArray(item) ? item[1] : String(item);
+        return `<tr><td class="num">${esc(line)}</td><td>${esc(reason)}</td></tr>`;
+      }).join("");
+      const more = failed.length > MAX_SHOW
+        ? `<p class="hint" style="color:#e67e22">仅显示前 ${MAX_SHOW} 条，其余 ${failed.length - MAX_SHOW} 条未列出。</p>` : "";
+      openModal(`${name}导入结果`, `
+        <div class="hint" style="font-size:13px;color:#c62828;font-weight:bold;margin-bottom:8px">${esc(r.message)}</div>
+        <p class="hint" style="margin-bottom:10px">以下行未导入（Excel 行号从 1 开始，第 1 行为表头）。重复的行可删除后再导入，已导入的记录不会重复写入：</p>
+        <div class="table-wrap" style="max-height:50vh;overflow-y:auto">
+          <table class="data-table"><thead><tr><th style="width:90px">Excel 行号</th><th>失败原因</th></tr></thead>
+          <tbody>${rows}</tbody></table>
+        </div>
+        ${more}
+        <div class="form-actions" style="margin-top:12px">
+          <button class="btn btn-primary" onclick="closeModal()">知道了</button>
+        </div>`, { wide: true });
     } catch (e) { toast(e.message, "error"); }
   });
   input.click();
