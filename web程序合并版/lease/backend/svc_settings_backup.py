@@ -13,7 +13,7 @@ import shutil
 from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
-from logger_module import log_error, log_info, log_warning, log_debug
+from logger_module import log_error, log_info, log_warning
 
 def get_reminder_settings() -> dict:
     # 延迟导入：避免与 services 的循环依赖（services 又再导出本模块）。

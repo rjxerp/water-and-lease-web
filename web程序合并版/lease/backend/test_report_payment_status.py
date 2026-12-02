@@ -21,7 +21,6 @@
   正式库全程只读，不做任何写入。
 """
 import os
-import shutil
 import sqlite3
 import sys
 
@@ -35,8 +34,7 @@ from test_support import purge_test_dir  # noqa: E402
 import test_support as _ts  # noqa: E402
 REAL_DB = _ts.resolve_source_db(verbose=True)
 if not REAL_DB:
-    print("  [SKIP] 无可用 lease 数据库源，本套件跳过")
-    sys.exit(0)
+    _ts.skip_exit("无可用 lease 数据库源，本套件跳过")
 # 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
 # _report_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
 # 残留的 .db 会让下一轮撞 UNIQUE 约束 → 随机红。

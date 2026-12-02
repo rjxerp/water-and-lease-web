@@ -375,8 +375,12 @@ if os.path.isfile(rt):
     # 这两条与用例是否存在无关 —— 用例恢复后依然必须成立。
     step("run_tests.py 统计缺失用例",
          "missing.append" in rtsrc)
+    _noexec_lines = [l for l in rtsrc.splitlines() if "未执行任何测试" in l]
     step("run_tests.py 零执行时不报全部通过",
-         "用例文件均不存在，未执行任何测试" in rtsrc)
+         bool(_noexec_lines) and all("全部通过" not in l for l in _noexec_lines))
+    # 2026-12-02 P1 防假绿改造：三态统计关键要素必须在源码中。
+    step("run_tests.py 含退出码三态统计（PASS/SKIP/FAIL）",
+         "EXIT_SKIP = 5" in rtsrc and "skipped_list" in rtsrc and "passed_list" in rtsrc)
     # 2026-11-19 新增：清单守卫本身也必须守住 ——
     # 防止日后有人删掉 check_manifest()，让「新增用例漏跑」的缺口重新打开。
     step("run_tests.py 含清单差异守卫 check_manifest()",
@@ -385,6 +389,32 @@ if os.path.isfile(rt):
          "return 3" in rtsrc and "check_manifest()" in rtsrc)
     step("run_tests.py 显式声明有意排除的用例",
          "EXCLUDED_TESTS" in rtsrc)
+    # 2026-12-02 P1 防假绿：禁止把不存在的旧库名当路径使用（注释说明放行）。
+    # 用 AST 只查 os.path.join 的实参字面量 —— test_support.py 的候选列表是
+    # 唯一合法出现处（白名单），历史事故注释不含可解析的字符串节点，天然不误伤。
+    _OLD_DB = "ZHMY_Contract_SQLite_2026.db"
+    _bad_path_uses = []
+    for _base, _d, _files in os.walk(os.path.join(ROOT, "lease")):
+        if "__pycache__" in _base or os.sep + ".venv" in _base:
+            continue
+        for _fn in _files:
+            if not _fn.endswith(".py") or _fn == "test_support.py":
+                continue
+            _p = os.path.join(_base, _fn)
+            try:
+                _tree = ast.parse(open(_p, encoding="utf-8").read())
+            except Exception:
+                continue
+            for _node in ast.walk(_tree):
+                if (isinstance(_node, ast.Call)
+                        and isinstance(_node.func, ast.Attribute)
+                        and _node.func.attr == "join"):
+                    for _arg in _node.args:
+                        if isinstance(_arg, ast.Constant) and _OLD_DB in str(_arg.value):
+                            _bad_path_uses.append(os.path.relpath(_p, ROOT))
+    step("无代码把不存在的旧库名当路径使用（仅 test_support 候选列表合法）",
+         not _bad_path_uses,
+         ("违规: " + ", ".join(sorted(set(_bad_path_uses)))) if _bad_path_uses else "未发现")
     listed = re.findall(r'"(test_[\w]+\.py)"', rtsrc)
     n_exists = len([t for t in listed
                      if os.path.isfile(os.path.join(ROOT, "lease", "backend", t))])
@@ -454,13 +484,27 @@ if os.path.isfile(rt):
     step("run_tests.py 执行并报告真实结果", bool(tail),
          (tail[-1] if tail else "无结果行").strip())
     step("run_tests.py 退出码与报告一致（未假绿）",
-         r.returncode == 0 or r.returncode == 1,
+         r.returncode in (0, 1, 2),
          f"exit={r.returncode}")
-    # 关键反例：报告「全部通过」时，退出码必须是 0；报告缺失/失败时必须非 0
+    # 关键反例：报告「全部通过」时，退出码必须是 0；报告跳过/缺失/失败时必须非 0
     claims_all_pass = any("全部通过" in l for l in tail)
     step("报告「全部通过」与退出码 0 严格绑定", 
          (r.returncode == 0) if claims_all_pass else (r.returncode != 0),
          f"exit={r.returncode}")
+    # P1 防假绿改造（2026-12-02）：SKIP 不得冒充 PASS 的行为探针。
+    # 触发内置 --probe-skip（exit=5 的伪用例），断言三态统计：
+    #   ① 报告含「跳过 1」；② 绝不出现「全部通过」；③ 退出码非 0。
+    rp = subprocess.run([PY, rt, "--probe-skip"], capture_output=True, text=True,
+                        cwd=os.path.join(ROOT, "lease", "backend"))
+    step("SKIP 探针：报告显式列出跳过数",
+         any("跳过 1" in l for l in rp.stdout.splitlines()),
+         (rp.stdout.strip().splitlines()[-1] if rp.stdout.strip() else "无输出")[-80:])
+    step("SKIP 探针：跳过时绝不报「全部通过」",
+         not any("全部通过" in l for l in rp.stdout.splitlines()),
+         f"exit={rp.returncode}")
+    step("SKIP 探针：跳过时退出码非 0（SKIP 不冒充 PASS）",
+         rp.returncode != 0,
+         f"exit={rp.returncode}")
 else:
     step("run_tests.py 存在", False, "文件缺失")
 

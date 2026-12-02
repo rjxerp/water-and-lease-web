@@ -28,10 +28,33 @@ from xml.sax.saxutils import escape as _xml_escape
 
 # reportlab 中文字体注册（模块加载时一次，避免每次导出重复解析大字体文件；
 # reportlab 默认 Helvetica 无中文字形，不注册中文字体导出必乱码）
+def _resolve_font_dir():
+    """解析中文字体目录：环境变量 → 项目内字体 → 系统字体 → 旧路径（向后兼容）。
+
+    旧实现写死 C:/Windows/Fonts，换机或 Linux 部署时字体注册必失败，而 PDF 导出
+    会在下方 raise RuntimeError 处直接报错 —— 与 water 侧的字体回退链保持一致。
+    """
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    lease_dir = os.path.dirname(backend_dir)
+    windir = os.environ.get("WINDIR") or r"C:\Windows"
+    candidates = [
+        os.environ.get("LEASE_FONT_DIR"),
+        os.path.join(lease_dir, "fonts"),
+        os.path.join(os.path.dirname(lease_dir), "fonts"),
+        os.path.join(windir, "Fonts"),
+        r"C:\Windows\Fonts",
+    ]
+    for cand in candidates:
+        if (cand and os.path.isfile(os.path.join(cand, "simsun.ttc"))
+                and os.path.isfile(os.path.join(cand, "simhei.ttf"))):
+            return cand
+    return candidates[-1]
+
+
 try:
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    _FONT_DIR = r"C:\Windows\Fonts"
+    _FONT_DIR = _resolve_font_dir()
     pdfmetrics.registerFont(TTFont("SimSun", os.path.join(_FONT_DIR, "simsun.ttc"), subfontIndex=0))
     pdfmetrics.registerFont(TTFont("SimHei", os.path.join(_FONT_DIR, "simhei.ttf")))
 except Exception as _e:  # pragma: no cover - 字体缺失等环境异常

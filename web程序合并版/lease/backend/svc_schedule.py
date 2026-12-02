@@ -7,7 +7,7 @@ import datetime
 from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
-from logger_module import log_error, log_info, log_warning, log_debug
+from logger_module import log_debug
 
 def _get_adjust_param(conn, key: str, default: float) -> float:
     """读 system_params 阈值（返回 float）。缺省/解析失败回退 default。"""

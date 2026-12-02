@@ -3,7 +3,6 @@
 import os
 import sys
 import json
-import shutil
 import sqlite3
 import hashlib
 import base64
@@ -35,12 +34,11 @@ SRC_DB = os.path.join(PROJECT, 'Data', 'Test_Contract_SQLite.db')
 # 属于写操作，源库损坏时会把主文件截断为 0 字节。现改为先校验可用源 → 复制副本 →
 # checkpoint 只作用于副本。
 sys.path.insert(0, BASE)
-from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
+from test_support import make_test_copy, purge_test_dir, resolve_source_db, skip_exit  # noqa: E402
 
 _src_path = resolve_source_db()
 if not _src_path:
-    print("  [SKIP] 找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
-    sys.exit(0)
+    skip_exit("找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
 TMP_DB = os.path.join(TEST_DIR, 'fix.db')
 # 2026-11-20 修复：改用 test_support.make_test_copy（backup API 复制 + 先清残留），
 # 与 test_web_api.py 保持一致。

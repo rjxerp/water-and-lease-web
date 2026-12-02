@@ -47,16 +47,25 @@ atexit.register(_cleanup)
 #   拿带测试数据（op1 / webop / 测试笔记）的库当基准 → 断言随残留物变化、时红时绿。
 #   resolve_source_db() 会校验「存在 + 非 0 字节 + 关键表可查」，并优先正式库。
 sys.path.insert(0, os.path.join(BASE, 'backend'))
-from test_support import resolve_source_db  # noqa: E402
+from test_support import resolve_source_db, skip_exit, LIVE_DB, assert_live_db_intact  # noqa: E402
 
-_LIVE = os.path.join(BASE, 'Data', 'ZHMY_Contract_SQLite_2026.db')
 _SRC = resolve_source_db(verbose=False)
 if not _SRC:
-    print('  [SKIP] 找不到可用的数据库源（正式库与 backup/ 均为空或损坏），本套件跳过')
-    sys.exit(0)
+    skip_exit('找不到可用的数据库源（正式库与 backup/ 均为空或损坏），本套件跳过')
 
 print('  [信息] 只读数据源: %s' % _SRC)
-_LIVE_SIZE0 = os.path.getsize(_LIVE) if os.path.isfile(_LIVE) else 0  # 开始前的基准
+# 2026-12-02 P1 防假绿改造：正式库护栏不再监视硬编码的不存在文件名。
+# 旧代码 _LIVE 指向 'ZHMY_Contract_SQLite_2026.db'（磁盘上不存在）→ 两端恒为 0
+# → 末尾「正式库未写入」断言退化为 0==0 恒真。改用 test_support.LIVE_DB（动态定位
+# 真实库）并强制：文件必须存在且非 0 字节，取不到基准直接判失败，绝不静默取 0。
+if not os.path.isfile(LIVE_DB):
+    print('  [FAIL] 正式库不存在，无法建立护栏基准: %s' % LIVE_DB)
+    sys.exit(1)
+_LIVE_SIZE0 = os.path.getsize(LIVE_DB)
+if _LIVE_SIZE0 <= 0:
+    print('  [FAIL] 正式库为 0 字节，拒绝在此基础上建立护栏基准: %s' % LIVE_DB)
+    sys.exit(1)
+print('  [信息] 正式库护栏基准: %s (%d 字节)' % (LIVE_DB, _LIVE_SIZE0))
 
 # 副本库（本套件唯一的读写目标）
 TMP_DB = os.path.join(_WORK, 'money.db')
@@ -205,10 +214,10 @@ check('读回为元', (got['monthly_rent'], got['total_rent'], got['annual_rent'
       str((got['monthly_rent'], got['total_rent'], got['annual_rent'], got['deposit'])))
 t.close()
 
-# 结束：仅断言行尾清理，不对正式库做任何写操作
-live_size = os.path.getsize(_LIVE) if os.path.isfile(_LIVE) else 0
-check('正式库全程未被本套件写入（字节数与开始前一致）', live_size == _LIVE_SIZE0,
-      '%d -> %d 字节' % (_LIVE_SIZE0, live_size))
+# 结束：仅断言行尾清理，不对正式库做任何写操作。
+# 2026-12-02 P1：改用 assert_live_db_intact 监视真实 LIVE_DB（非恒真 0==0）。
+check('正式库全程未被本套件写入（字节数与开始前一致）',
+      assert_live_db_intact(_LIVE_SIZE0))
 
 print('\n' + '=' * 60)
 print('通过 %d / 失败 %d' % (len(PASS), len(FAIL)))

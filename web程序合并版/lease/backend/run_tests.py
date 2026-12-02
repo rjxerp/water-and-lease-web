@@ -26,6 +26,9 @@
   test_excel_injection.py      Excel 公式注入（CSV Injection）防护回归（2026-11-20 新增）
   test_import_limits.py        Excel 导入行数上限 + Pydantic 字段约束回归（2026-11-20 新增）
   test_db_transactions.py      事务深度计数回归（含「连接对象不能挂属性」反向守卫，2026-11-20 新增）
+  test_anti_patterns.py        静态反模式扫描：断言/语义层防假绿守卫（2026-12-02 新增）
+  test_concurrent_write.py     并发写可靠性：16线程×20事务无锁异常/数据一致（2026-12-02 新增）
+  test_repair_circuit_breaker.py 修复熔断：缺表重建仅1次/并发不重复重建（2026-12-02 新增）
 
 清单守卫（2026-11-19 新增）：
   跑用例前先比对「ALL_TESTS + EXCLUDED_TESTS」与「磁盘上实际的 test_*.py」，
@@ -271,6 +274,13 @@ ALL_TESTS = [
     # data: dict 内的 25+ 个字段零上限 → 任意长度文本与任意大小金额都能入库。
     # 含 AST 结构断言：8 类 svc 入口必须真的接上 validate_*（不依赖源码字面文本）。
     "test_field_validation.py",
+    # 静态反模式扫描（2026-12-02 P1 防假绿改造新增）：AST 扫描断言/语义层反模式
+    # （条件分支裸 exit(0) / 硬编码旧库名路径 / 恒真比较），纯静态、无外部依赖。
+    "test_anti_patterns.py",
+    # 并发写可靠性 + 修复熔断（2026-12-02 P0 改造新增）：
+    # 16线程×20事务验证无锁异常/数据一致；熔断测试验证缺表重建仅发生1次。
+    "test_concurrent_write.py",
+    "test_repair_circuit_breaker.py",
 ]
 
 # 有意**排除**在 ALL_TESTS 之外的用例 —— 这不是遗漏，各自原因如下。
@@ -330,6 +340,9 @@ def check_manifest():
 
 def main():
     args = [a.lower() for a in sys.argv[1:]]
+    # 内部跳过探针：不走清单守卫，直接验证三态统计。
+    if "--probe-skip" in args:
+        return _run_skip_probe()
     selected = [t for t in ALL_TESTS
                 if not args or any(a in t.lower() for a in args)]
     if not selected:
@@ -363,13 +376,22 @@ def main():
         _release_run_lock(_lock)
 
 
+EXIT_SKIP = 5  # 与 test_support.EXIT_SKIP 保持一致
+
+
 def _run_selected(selected):
-    """真正跑用例（由 main() 在持有执行锁后调用）。"""
-    failed = []
-    missing = []
+    """真正跑用例（由 main() 在持有执行锁后调用）。
+
+    2026-12-02 P1 防假绿改造 —— 退出码三态统计：
+      PASS=0 / SKIP=5 / 其他=FAIL。
+    SKIP 绝不能冒充 PASS：报告显式分列三态，只要存在跳过就不报「全部通过」。
+    """
+    passed_list, skipped_list, failed_list, missing = [], [], [], []
     for t in selected:
-        path = os.path.join(BASE, t)
-        if not os.path.isfile(path):
+        # 内部 SKIP 探针（供 _verify_delivery.py 行为断言用）：不落磁盘、不污染清单。
+        is_probe = (t == "__PROBE_SKIP__")
+        path = None if is_probe else os.path.join(BASE, t)
+        if not is_probe and not os.path.isfile(path):
             print(f"⚠️  {t}: 文件不存在，跳过")
             missing.append(t)
             continue
@@ -378,29 +400,40 @@ def _run_selected(selected):
         # 用例输出落盘再回显：Windows 上子进程 stdout 与父进程 stdout 是两个
         # 句柄，交错时序不可靠；失败用例的输出若没落盘，事后根本无法定位。
         _log_path = os.path.join(BASE, ".run_tests_last_case.log")
+        if is_probe:
+            cmd = [PYTHON, "-c",
+                   "import sys; print('[SKIP] 探针模拟源库不可用'); sys.exit(%d)" % EXIT_SKIP]
+        else:
+            cmd = [PYTHON, path]
         try:
             with open(_log_path, "w", encoding="utf-8", errors="replace") as _lf:
-                proc = subprocess.run([PYTHON, path], cwd=BASE,
+                proc = subprocess.run(cmd, cwd=BASE,
                                       stdout=_lf, stderr=subprocess.STDOUT)
         except OSError:
-            proc = subprocess.run([PYTHON, path], cwd=BASE)
+            proc = subprocess.run(cmd, cwd=BASE)
         cost = time.time() - start
-        if proc.returncode == 0:
+        rc = proc.returncode
+        _out = ""
+        try:
+            with open(_log_path, "r", encoding="utf-8", errors="replace") as _lf:
+                _out = _lf.read().rstrip()
+        except OSError:
+            pass
+        if rc == 0:
+            passed_list.append(t)
             print(f"✅ {t} 通过 ({cost:.1f}s)")
+        elif rc == EXIT_SKIP:
+            skipped_list.append(t)
+            print(f"⏭️  {t} 跳过（未执行，exit={rc}, {cost:.1f}s）")
+            if _out.strip():
+                print("    " + _out.splitlines()[-1])
         else:
-            print(f"❌ {t} 失败 (exit={proc.returncode}, {cost:.1f}s)")
-            # 把该用例的完整输出回显到父进程 stdout —— 否则失败原因会随
-            # 子进程句柄关闭而丢失，事后无从查起。
-            try:
-                with open(_log_path, "r", encoding="utf-8", errors="replace") as _lf:
-                    _out = _lf.read()
-                if _out.strip():
-                    print(f"---- {t} 输出开始 ----")
-                    print(_out.rstrip())
-                    print(f"---- {t} 输出结束 ----")
-            except OSError:
-                pass
-            failed.append(t)
+            failed_list.append(t)
+            print(f"❌ {t} 失败 (exit={rc}, {cost:.1f}s)")
+            if _out.strip():
+                print(f"---- {t} 输出开始 ----")
+                print(_out)
+                print(f"---- {t} 输出结束 ----")
 
     # 统一清理本轮测试产生的副产物（2026-11-17 新增）。
     # 放在跑完用例之后 —— 每个用例的 atexit 清理不可靠（Windows 文件占用），
@@ -411,20 +444,51 @@ def _run_selected(selected):
     print(f"   清理临时目录 {d} 个、文件 {f} 个，释放 {freed} 字节")
 
     print("\n" + "=" * 62)
-    passed = len(selected) - len(failed) - len(missing)
-    # 关键红线：一个用例都没真正跑过时，绝不能报「全部通过」
-    if passed == 0:
-        print(f"结果: 0/{len(selected)} —— 用例文件均不存在，未执行任何测试")
+    passed = len(passed_list)
+    skipped = len(skipped_list)
+    # 关键红线：一个用例都没真正跑过时，绝不能报「通过」
+    if passed == 0 and skipped == 0:
+        print(f"结果: 通过 0 / 跳过 {skipped} / 失败 {len(failed_list)} / 共 {len(selected)} —— 未执行任何测试")
         print("      如需恢复测试套件: git checkout 2182ae6^ -- run_tests.py water/tests/ lease/backend/test_*.py")
         return 2
+
+    # 安全用例被跳过 → 视为失败（安全防线不可静默跳过）
+    security_skipped = [t for t in skipped_list
+                        if ("security" in t.lower() or "jwt" in t.lower())]
+    if security_skipped:
+        print("⚠️ 安全用例被跳过（视为失败）: " + ", ".join(security_skipped))
+        failed_list.extend(security_skipped)
+
+    parts = [f"通过 {passed}", f"跳过 {skipped}", f"失败 {len(failed_list)}"]
     if missing:
-        print(f"结果: {passed}/{len(selected)} 通过，{len(missing)} 个缺失: {', '.join(missing)}")
+        parts.append(f"缺失 {len(missing)}")
+    summary = "结果: " + " / ".join(parts) + f" / 共 {len(selected)}"
+
+    if missing:
+        print(summary + "；缺失: " + ", ".join(missing))
         return 1
-    if failed:
-        print(f"结果: {passed}/{len(selected)} 通过；失败: {', '.join(failed)}")
+    if failed_list:
+        print(summary + "；失败: " + ", ".join(failed_list))
         return 1
-    print(f"结果: {passed}/{len(selected)} 全部通过 🎉")
+    if skipped:
+        # 有跳过但无失败：绝不报「全部通过」，退出码非 0。
+        # 注意措辞刻意不含「全部通过」四字，避免 _verify_delivery 的绑定断言误判。
+        print(summary + "；存在跳过用例，不判为通过（SKIP 不计入 PASS）")
+        return 1
+    print(summary + " 全部通过 🎉")
     return 0
+
+
+def _run_skip_probe():
+    """内部探针：验证 exit=5 的 SKIP 被计为跳过、绝不报「全部通过」。
+
+    供 _verify_delivery.py 调用；复用 _run_selected 的三态逻辑，
+    用内存中的伪用例（__PROBE_SKIP__）触发，不落磁盘、不污染清单守卫。
+    """
+    print("=" * 62)
+    print("SKIP 三态探针：exit=5 必须计为跳过，且不得判为通过")
+    print("=" * 62)
+    return _run_selected(["__PROBE_SKIP__"])
 
 
 if __name__ == "__main__":

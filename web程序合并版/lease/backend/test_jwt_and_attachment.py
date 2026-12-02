@@ -32,7 +32,7 @@ import atexit
 BASE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
-from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
+from test_support import make_test_copy, purge_test_dir, resolve_source_db, skip_exit  # noqa: E402
 
 # 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
 # _xxx_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
@@ -66,8 +66,7 @@ sys.path.insert(0, BASE)
 
 _src = resolve_source_db()
 if not _src:
-    print("  [SKIP] 找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
-    sys.exit(0)
+    skip_exit("找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
 
 os.makedirs(TEST_DIR, exist_ok=True)
 atexit.register(_cleanup)
@@ -88,6 +87,17 @@ _dk = hashlib.pbkdf2_hmac("sha256", b"admin", _salt, 210000)
 _pw = "pbkdf2$210000$" + base64.b64encode(_salt).decode() + "$" + base64.b64encode(_dk).decode()
 conn = sqlite3.connect(TMP_DB)
 conn.execute("UPDATE users SET password=? WHERE username='admin'", (_pw,))
+# 2026-12-02 P1：找一个「操作员」账号并把密码也设为已知值，用于构造
+# 「合法签名 + 伪造 role=管理员」的提权 token —— 这才是真正验证 role 以 DB 为准
+# 所需的账号（DB 里是操作员，token 声明管理员）。若副本无操作员账号则新建一只。
+_op_row = conn.execute("SELECT id, username, password FROM users WHERE role='操作员' LIMIT 1").fetchone()
+if _op_row is None:
+    _op_id, _op_name = 9001, "test_operator_tmp"
+    conn.execute("INSERT INTO users(id,username,password,role) VALUES(?,?,?,'操作员')",
+                 (_op_id, _op_name, _pw))
+else:
+    _op_id, _op_name = _op_row[0], _op_row[1]
+    conn.execute("UPDATE users SET password=? WHERE id=?", (_pw, _op_id))
 conn.commit()
 conn.close()
 
@@ -175,9 +185,9 @@ cases = [
     ("sub 不是数字",
      "Bearer " + pyjwt.encode(dict(_payload, sub="admin"),
                               auth_module.SECRET_KEY, algorithm="HS256")),
-    ("role 提权（操作员 token 伪造管理员角色，但密钥正确、账号真实存在）",
-     "Bearer " + pyjwt.encode(dict(_payload, role="管理员", pwd="x"),
-                              auth_module.SECRET_KEY, algorithm="HS256")),
+    # 2026-12-02 P1：删除原「role 提权 pwd='x'」case —— 它因 pwd 签名不符被 401，
+    # 与上一行「密码签名位不符」重复，从未真正验证 role 来源（假绿）。
+    # 真正的提权验证移到下方独立断言块（合法签名 + 伪造 role）。
     ("空 token", "Bearer "),
     ("乱码 token", "Bearer not.a.jwt"),
     ("无 Bearer 前缀", good),
@@ -186,12 +196,30 @@ for name, hdr in cases:
     r = client.get("/api/system/info", headers={"Authorization": hdr})
     check("A:: %s -> 401" % name, r.status_code == 401, f"status={r.status_code} body={r.text[:80]}")
 
-# 越权反向对照：伪造的管理员 token 即使密钥正确，拿到的也必须是操作员权限
-r = client.get("/api/settings/users",
-               headers={"Authorization": "Bearer " + pyjwt.encode(
-                   dict(_payload, role="操作员"), auth_module.SECRET_KEY, algorithm="HS256")})
-check("A:: 伪管理员访问用户管理 -> 403/401（不得放行）", r.status_code in (401, 403),
-      f"status={r.status_code}")
+# 2026-12-02 P1 提权假绿修复：真正的「role 以 DB 为准」双向对照。
+# 旧用例把 pwd 改成 'x' → 被密码校验先拒绝（401）而"通过"，从未验证 role 来源。
+# 现在两条都用【合法 pwd 签名 + 正确密钥】，唯一变量是 token 里的 role 声明：
+#   ① DB 里是【操作员】的账号，token 声明 role=管理员 → 必须 403（提权被拒）
+#   ② DB 里是【管理员】的 admin，token 声明 role=操作员 → 必须 200（降级声明不影响 DB 管理员）
+# 二者共同证明：权限取自 DB，token 内 role 声明不可信。
+_op_payload = {"sub": str(_op_id), "username": _op_name, "role": "管理员",
+               "pwd": auth_module._password_signature(_pw),
+               "exp": 9999999999, "iat": 1600000000}
+r_up = client.get("/api/settings/users",
+                  headers={"Authorization": "Bearer " + pyjwt.encode(
+                      _op_payload, auth_module.SECRET_KEY, algorithm="HS256")})
+check("A:: 操作员账号伪造管理员 role -> 403（role 以 DB 为准，提权被拒）",
+      r_up.status_code == 403, f"status={r_up.status_code}")
+
+# 用真实登录 token 解出的 payload 改 role，确保 sub/pwd 都是副本库里的真值
+# （不能硬编码 sub='1' —— 真实库 admin 的 id 未必是 1）。
+_real_payload = pyjwt.decode(good, auth_module.SECRET_KEY, algorithms=["HS256"])
+r_down = client.get("/api/settings/users",
+                    headers={"Authorization": "Bearer " + pyjwt.encode(
+                        dict(_real_payload, role="操作员"),
+                        auth_module.SECRET_KEY, algorithm="HS256")})
+check("A:: 管理员账号声明操作员 role -> 200（token role 被忽略，仍以 DB 管理员为准）",
+      r_down.status_code == 200, f"status={r_down.status_code}")
 
 # ============================================================ [B] 附件路径穿越
 print("\n[B] 合同附件路径穿越")

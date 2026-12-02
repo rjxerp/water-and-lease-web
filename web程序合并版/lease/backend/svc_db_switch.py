@@ -13,7 +13,7 @@ import datetime
 from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
-from logger_module import log_error, log_info, log_warning, log_debug
+from logger_module import log_warning, log_debug
 
 def inspect_database_file(db_path: str) -> Tuple[bool, str, dict]:
     """只读探活校验一个候选数据库文件，**不切换、不写库**。

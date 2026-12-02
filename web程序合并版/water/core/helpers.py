@@ -2,7 +2,6 @@
 """共享工具（C1 蓝图拆分自 app.py，纯搬运未改逻辑）：认证装饰器与通用辅助函数。"""
 import io
 import os
-import re
 import hmac
 import logging
 import functools

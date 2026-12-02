@@ -368,7 +368,7 @@ with water_app.app.test_client() as c:
 
     # --------------------------- [J] 统一排序：类型拼音 → 表号；两端行序一致
     print("\n[J] 统一排序：[类型] 拼音升序 → [表号] 升序，两端行序一致")
-    from blueprints.readings import (sort_table_rows, _row_sort_key, _type_sort_key)
+    from blueprints.readings import (sort_table_rows, _type_sort_key)
 
     def _groups_of(items):
         """按 items 自带的 group_title 切块（与前端 groupItems 同语义）。"""

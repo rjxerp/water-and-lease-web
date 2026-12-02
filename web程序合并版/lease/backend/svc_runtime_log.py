@@ -6,7 +6,6 @@ import datetime
 from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
-from logger_module import log_error, log_info, log_warning, log_debug
 
 def get_runtime_logs(lines: int = 200) -> dict:
     """读取最近运行日志"""

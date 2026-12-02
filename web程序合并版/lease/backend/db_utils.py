@@ -72,7 +72,15 @@ class DatabaseUtils(TransactionMixin, SchemaMixin, RepairMixin, MoneyMigrationMi
     
     # 连接池相关配置
     _connection_pool = []
-    _pool_size = 5  # 最大连接池大小
+    # 2026-12-02 P0-G：池容量从固定 5 提到 10，并支持环境变量覆盖。
+    # 说明：lease 跑在 uvicorn 上，同步端点走 anyio 线程池（默认 40 并发），
+    # 原固定 5 连接在高并发读场景下易触发"等待归还超时→保底新建"，WAL 单写者下
+    # 增加锁争用。注意：这与 water 的 waitress --threads 无关（water 不用本连接池）。
+    # 运维可按实际并发通过环境变量调整；非法值回退到 10。
+    try:
+        _pool_size = max(1, int(os.environ.get("LEASE_DB_POOL_SIZE", "10")))
+    except (TypeError, ValueError):
+        _pool_size = 10
     _pool_lock = threading.RLock()  # 使用可重入锁确保线程安全
     _pool_initialized = False  # 连接池初始化标志
     _pool_warned = False  # 空闲池容量告警状态（边沿触发，避免每个请求刷一条日志）
@@ -378,8 +386,34 @@ class DatabaseUtils(TransactionMixin, SchemaMixin, RepairMixin, MoneyMigrationMi
                             log_debug("数据库连接获取成功")
                             return conn
                         else:
-                            # 关键表不存在，需要重新创建数据库
-                            log_error("检测到关键表缺失，需要重建数据库")
+                            # 关键表不存在 —— 2026-12-02 P0-F：纳入修复熔断 + TOCTOU 二次校验。
+                            # 原实现直接 create_empty_database，绕过 _claim_repair_slot：
+                            # 并发下多个线程可能同时判定「关键表缺失」→ 同时重建 → 库被清空。
+                            log_error("检测到关键表缺失，进入重建判定（需通过修复熔断）")
+                            # ① 二次校验：清掉关键表缓存后，趁 conn 仍有效重新查询一次，
+                            #    排除「缓存误判」或「并发线程已修好表」的假缺失。
+                            DatabaseUtils._critical_tables_cache.pop(db_path, None)
+                            _still_missing = not DatabaseUtils._validate_critical_tables(conn)
+                            if not _still_missing:
+                                # 表已存在：不重建，按正常路径补列后返回该连接。
+                                log_info("get_connection: 二次校验关键表已存在，放弃重建")
+                                DatabaseUtils.ensure_schema_columns(conn, db_path)
+                                log_debug("数据库连接获取成功（二次校验通过）")
+                                return conn
+                            # ② 修复熔断：同一进程对该库只重建一次（_repair_lock 保证并发互斥），
+                            #    防止「重建失败→再判缺失→再重建」死循环与并发重复重建。
+                            if not DatabaseUtils._claim_repair_slot(db_path):
+                                log_error(
+                                    f"get_connection: 本进程已尝试修复/重建 {db_path}，"
+                                    f"触发熔断不再重建（防数据丢失）")
+                                try:
+                                    conn.close()
+                                except Exception as close_error:
+                                    log_warning(f"关闭无效连接时出错: {str(close_error)}")
+                                with DatabaseUtils._pool_lock:
+                                    DatabaseUtils._active_connections.pop(id(conn), None)
+                                return None
+                            # ③ 申请到额度：关闭连接并执行重建
                             try:
                                 conn.close()
                             except Exception as close_error:
@@ -388,7 +422,7 @@ class DatabaseUtils(TransactionMixin, SchemaMixin, RepairMixin, MoneyMigrationMi
                             with DatabaseUtils._pool_lock:
                                 DatabaseUtils._active_connections.pop(id(conn), None)
                             conn = None
-                        
+
                             # 重新创建数据库
                             success, results = DatabaseUtils.create_empty_database(db_path)
                             for result in results:
@@ -424,7 +458,13 @@ class DatabaseUtils(TransactionMixin, SchemaMixin, RepairMixin, MoneyMigrationMi
                                 DatabaseUtils._active_connections[conn_id] = time.time()
                                 break
                         if time.time() - wait_start >= default_params['timeout']:
-                            log_warning(f"get_connection: 等待连接归还超时({default_params['timeout']}s)，新建连接（活跃{active_size}）")
+                            # 2026-12-02 P0-G：保底新建是"有限等待后的单条兜底"（非无限膨胀，
+                            # 受 _active_connections 跟踪）。若频繁出现说明池容量偏小，
+                            # 提示运维调大 LEASE_DB_POOL_SIZE，而不是静默新建。
+                            log_warning(
+                                f"get_connection: 等待连接归还超时({default_params['timeout']}s)，"
+                                f"启用保底新建连接（活跃{active_size}/池上限{DatabaseUtils._pool_size}）；"
+                                f"若频繁出现请调大环境变量 LEASE_DB_POOL_SIZE")
                             break
                         time.sleep(0.02)
                     
@@ -510,15 +550,28 @@ class DatabaseUtils(TransactionMixin, SchemaMixin, RepairMixin, MoneyMigrationMi
                         log_debug(f"数据库连接获取成功 (ID:{conn_id})")
                         return conn
                     else:
-                        # 关键表不存在，需要重新创建数据库
-                        log_error("get_connection: 检测到关键表缺失，需要重建数据库")
+                        # 关键表不存在 —— 2026-12-02 P0-F：纳入修复熔断。
+                        # 这是并发风险最高的一处：多线程同时新建连接、同时发现缺表时，
+                        # 若无熔断会同时重建数据库导致数据丢失。
+                        log_error("get_connection: 检测到关键表缺失，进入重建判定（需通过修复熔断）")
+                        if not DatabaseUtils._claim_repair_slot(db_path):
+                            log_error(
+                                f"get_connection: 本进程已尝试修复/重建 {db_path}，"
+                                f"触发熔断不再重建（防数据丢失）")
+                            try:
+                                conn.close()
+                            except Exception as close_error:
+                                log_warning(f"关闭连接时出错: {str(close_error)}")
+                            with DatabaseUtils._pool_lock:
+                                DatabaseUtils._active_connections.pop(id(conn), None)
+                            return None
                         # 关闭无效连接
                         try:
                             conn.close()
                         except Exception as close_error:
                             log_warning(f"get_connection: 关闭连接时出错: {str(close_error)}")
                         conn = None
-                        
+
                         # 重新创建数据库
                         success, results = DatabaseUtils.create_empty_database(db_path)
                         for result in results:

@@ -7,10 +7,8 @@ import os
 import datetime
 import time
 
-from typing import List, Optional, Tuple
 
-from db_utils import DatabaseUtils
-from logger_module import log_error, log_info, log_warning, log_debug
+from logger_module import log_error, log_info, log_warning
 
 def _auto_backup_marker_file() -> str:
     """上次自动备份执行标记文件（放项目根 auto_backup 目录，与备份保存路径无关）"""

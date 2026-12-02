@@ -70,7 +70,7 @@ web程序合并版/
 | | `svc_schedule.py` / `svc_reminders.py` | 租金计划表、到期提醒 |
 | | `svc_notes.py` / `svc_runtime_log.py` / `svc_auto_backup.py` | 便签、日志、自动备份 |
 
-> ⚠️ 改动这两个目录下的模块后，**必须跑** `lease/backend/run_tests.py`（21 个用例）。
+> ⚠️ 改动这两个目录下的模块后，**必须跑** `lease/backend/run_tests.py`（24 个用例）。
 > 新模块之间**不得**在模块级互相 import —— 跨模块依赖一律用**函数体内延迟 import**
 > （`from services import _log_op`），否则会成环。
 
@@ -151,7 +151,7 @@ python run.py --check     :: 依赖/配置/数据库/端口自检，不启动服
 
 | 位置 | 内容 | 入口 |
 |---|---|---|
-| `lease/backend/test_*.py` | 23 个 Python 用例（其中 21 个纳入统一入口，2 个有意排除） | `lease/backend/run_tests.py` |
+| `lease/backend/test_*.py` | 26 个 Python 用例（其中 24 个纳入统一入口，2 个有意排除） | `lease/backend/run_tests.py` |
 | `water/tests/verify_*.py` | 12 个独立校验脚本 | 逐个 `python water/tests/verify_xxx.py` |
 
 跑 lease 全量回归（每个用例独立子进程、只读或副本隔离、**不打线上库**）：
@@ -160,7 +160,7 @@ python run.py --check     :: 依赖/配置/数据库/端口自检，不启动服
 .venv\Scripts\python.exe lease\backend\run_tests.py
 ```
 
-当前实测结果：**21/21 全部通过**，退出码 0。
+当前实测结果：**24/24 全部通过**，退出码 0。
 
 > 「防假绿」机制仍然生效：用例文件缺失时会被单独计数，
 > 一个用例都没真正跑过时如实报告 `0/N —— 用例文件均不存在，未执行任何测试` 并以退出码 2 结束，

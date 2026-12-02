@@ -3,7 +3,6 @@
 import os
 import sys
 import json
-import shutil
 import sqlite3
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -37,7 +36,7 @@ SRC_DB = os.path.join(PROJECT, 'Data', 'Test_Contract_SQLite.db')
 #   现在改为：先用 test_support 挑一个可用源库，复制到临时目录，
 #   此后所有读写（含 checkpoint）都只发生在副本上。
 sys.path.insert(0, BASE)
-from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
+from test_support import make_test_copy, purge_test_dir, resolve_source_db, skip_exit  # noqa: E402
 
 # 2026-11-20：临时目录已改为 tempfile.mkdtemp（见文件上方）——
 # 每次都是**全新空目录**，天然没有上一轮残留，不需要再 purge。
@@ -49,8 +48,7 @@ os.makedirs(TEST_DIR, exist_ok=True)
 
 _src_path = resolve_source_db()
 if not _src_path:
-    print("  [SKIP] 找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
-    sys.exit(0)
+    skip_exit("找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
 TMP_DB = os.path.join(TEST_DIR, 'smoke.db')
 # 2026-11-20 修复：改用 test_support.make_test_copy（backup API 复制 + 先清残留）。
 # 原先用 shutil.copy2 —— 只复制主文件、**丢掉 -wal 里的数据**，

@@ -15,13 +15,12 @@
 import os
 import sys
 import json
-import shutil
 import sqlite3
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
-from test_support import make_test_copy, purge_test_dir, resolve_source_db  # noqa: E402
+from test_support import make_test_copy, purge_test_dir, resolve_source_db, skip_exit  # noqa: E402
 
 # 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
 # _sec_test/。
@@ -60,8 +59,7 @@ sys.path.insert(0, BASE)
 
 _src_path = resolve_source_db()
 if not _src_path:
-    print("  [SKIP] 找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
-    sys.exit(0)
+    skip_exit("找不到可用数据库源（Data/ 与 backup/ 均不可用），本套件跳过")
 # 2026-11-20 修复：改用 test_support.make_test_copy（backup API 复制 + 先清残留），
 # 与 test_web_api.py 保持一致。
 # shutil.copy2 只搬主文件、丢掉 -wal 里的数据，且与残留旧 -wal 组合会 salt 不匹配

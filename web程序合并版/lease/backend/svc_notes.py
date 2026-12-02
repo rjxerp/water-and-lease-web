@@ -4,7 +4,6 @@
 from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
-from logger_module import log_error, log_info, log_warning, log_debug
 # 2026-11-20：便签字段长度上限（notes.content 曾是写放大入口）。
 from svc_validation import validate_note
 

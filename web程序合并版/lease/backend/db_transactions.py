@@ -18,7 +18,6 @@
 import sqlite3
 import time
 import traceback
-import weakref
 
 from logger_module import (log_debug, log_error, log_info, log_warning)
 

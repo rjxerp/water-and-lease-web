@@ -15,16 +15,16 @@
 ConfigManager.get_database_path）。正式库全程只读。
 """
 import os
-import shutil
 import sqlite3
 import sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
-from test_support import purge_test_dir, resolve_source_db  # noqa: E402
+from test_support import purge_test_dir, resolve_source_db, skip_exit  # noqa: E402
 
-REAL_DB = os.path.join(ROOT, "Data", "ZHMY_Contract_SQLite_2026.db")
+# 2026-12-02：删除僵尸变量 REAL_DB（旧硬编码库名，早已无引用）。
+# 正式库一律通过 resolve_source_db() 动态定位，禁止硬编码不存在的文件名。
 # 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
 # _xxx_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默吞掉，
 # 残留的 config.json / .db 会让下一轮读到别的库、撞 UNIQUE 约束 → 随机红。
@@ -38,14 +38,13 @@ DB = os.path.join(TEST_DIR, "report.db")
 
 # ---- ① 复制正式库（只读来源，写入副本）----
 # 2026-09-18 加固：源库必须先过可用性校验（存在 / 非 0 字节 / 关键表齐全）。
-# 旧版直接 sqlite3.connect(REAL_DB) —— 若正式库被清零，sqlite3 会把它当「空库」
+# 旧版直接 sqlite3.connect(旧硬编码库路径) —— 若正式库被清零，sqlite3 会把它当「空库」
 # 静默接受，本套件随后在空库上跑出「no such table」而非清晰报错（事故当日即如此）。
 sys.path.insert(0, BASE)
 
 _src_path = resolve_source_db()
 if not _src_path:
-    print("  [SKIP] 正式库不可用（可能被清零/损坏），请先从 backup/ 恢复后再跑本套件")
-    sys.exit(0)
+    skip_exit("正式库不可用（可能被清零/损坏），请先从 backup/ 恢复后再跑本套件")
 _src = sqlite3.connect("file:%s?mode=ro" % _src_path.replace("\\", "/"), uri=True)
 _dst = sqlite3.connect(DB)
 with _dst:

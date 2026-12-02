@@ -27,6 +27,7 @@ os.environ.setdefault("LEASE_CONFIG_PATH", os.path.join(ROOT, "config.json"))
 from db_utils import DatabaseUtils          # noqa: E402
 from config_utils import ConfigManager      # noqa: E402
 import services                             # noqa: E402
+from test_support import LIVE_DB            # noqa: E402  2026-12-02 P1：正式库路径统一动态定位
 
 FAILS = []
 PASSES = []
@@ -361,7 +362,8 @@ def main():
     finally:
         ConfigManager.get_database_path = orig_get
         ConfigManager.set_database_path = orig_set
-        DatabaseUtils.set_db_path(os.path.join(ROOT, "Data", "ZHMY_Contract_SQLite_2026.db"))
+        # 2026-12-02 P1：复位到真实正式库（旧硬编码库名不存在，会复位到错误路径）。
+        DatabaseUtils.set_db_path(LIVE_DB)
         shutil.rmtree(work, ignore_errors=True)
 
 

@@ -12,7 +12,6 @@ from typing import List, Optional, Tuple
 
 from db_utils import DatabaseUtils
 from db_money_layer import normalize_amount
-from logger_module import log_error, log_info, log_warning, log_debug
 # 2026-11-20：业务字段长度 / 数值上限校验（只依赖标准库，模块级导入不会成环）。
 from svc_validation import validate_contract
 

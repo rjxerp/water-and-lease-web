@@ -87,6 +87,25 @@ _s.backup(_d)
 _s.close()
 _d.close()
 
+# 线上库基线（2026-12-02 修正）：
+#   用与末尾核对完全相同的 mode=ro 口径记录「测试开始时」的真实值。
+#   旧断言把 75/58/18 写死；WAL 中未 checkpoint 的事务会让真实行数变成 76，
+#   业务库只要新增一条记录就假红 —— 与被测的恢复流程无关。
+#   现改为相对断言：只验证「本测试没有改动线上库」。
+def _live_baseline():
+    conn = sqlite3.connect("file:%s?mode=ro" % LIVE_DB.replace("\\", "/"), uri=True)
+    try:
+        return (
+            conn.execute("select count(*) from contracts").fetchone()[0],
+            conn.execute("select count(*) from rent_records").fetchone()[0],
+            len([r for r in conn.execute(
+                "select name from sqlite_master where type='table'")]),
+        )
+    finally:
+        conn.close()
+
+LIVE_BASELINE = _live_baseline()
+
 # 副本里的自动备份目录改成临时目录（否则快照会落到项目 auto_backup/）
 try:
     _c = sqlite3.connect(COPY_DB)
@@ -220,9 +239,12 @@ try:
         "select name from sqlite_master where type='table'")])
     _ok2 = list(_c.execute("pragma integrity_check"))[0][0]
     _c.close()
-    check("线上库 contracts = 58", _n == 58, "实际 %d" % _n)
-    check("线上库 rent_records = 75", _r == 75, "实际 %d" % _r)
-    check("线上库表数 = 18", _tabs == 18, "实际 %d" % _tabs)
+    check("线上库 contracts 与测试前一致", _n == LIVE_BASELINE[0],
+          "测试前 %d / 现在 %d" % (LIVE_BASELINE[0], _n))
+    check("线上库 rent_records 与测试前一致", _r == LIVE_BASELINE[1],
+          "测试前 %d / 现在 %d" % (LIVE_BASELINE[1], _r))
+    check("线上库表数与测试前一致", _tabs == LIVE_BASELINE[2],
+          "测试前 %d / 现在 %d" % (LIVE_BASELINE[2], _tabs))
     check("线上库完整性 ok", _ok2 == "ok", _ok2)
 except Exception as _e:
     check("线上库可读且未被改动", False, str(_e))

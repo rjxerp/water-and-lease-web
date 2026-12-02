@@ -24,7 +24,6 @@ PROJECT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
 os.environ.setdefault("LEASE_CONFIG_PATH", os.path.join(PROJECT, "config.json"))
 
-import db_utils
 from db_utils import DatabaseUtils
 from config_utils import ConfigManager
 import auth

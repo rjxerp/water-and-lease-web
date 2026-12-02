@@ -34,7 +34,14 @@ BASE = "http://127.0.0.1:8000"
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
 SIBLING = os.path.join(os.path.dirname(PROJECT), "租赁合同管理系统_Web_v2.3.2-20260915-2330")
-LIVE_DB = os.path.join(PROJECT, "Data", "ZHMY_Contract_SQLite_2026.db")
+# 2026-12-02 P1：正式库路径不再硬编码不存在的文件名，统一走 test_support 动态定位。
+# 旧值 'ZHMY_Contract_SQLite_2026.db' 磁盘上不存在 → 切库/账号延续断言全部失效。
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from test_support import LIVE_DB  # noqa: E402
+if not os.path.isfile(LIVE_DB) or os.path.getsize(LIVE_DB) <= 0:
+    print("  [SKIP] 正式库不存在或为 0 字节，无法执行建库路径 E2E: %s" % LIVE_DB)
+    sys.exit(5)  # EXIT_SKIP：需 8000 端口服务 + 有效正式库，前置不满足则跳过
 
 _passed = 0
 _failed = []
@@ -72,11 +79,18 @@ def req(method, path, body=None, token=None):
 
 
 def rm_db(path):
-    """删库三件套（os.unlink 在沙箱下会被转 trash 且失败，故直接调用外部 rm）"""
+    """删库三件套：跨平台安全删除。
+    2026-12-02 P1：优先 os.remove（纯 cmd/PowerShell 环境也可用），
+    仅当 os.remove 失败时回退外部 rm（沙箱会把 unlink 转 trash 的场景）。
+    """
     import subprocess
     for suf in ("", "-wal", "-shm"):
         f = path + suf
-        if os.path.exists(f):
+        if not os.path.exists(f):
+            continue
+        try:
+            os.remove(f)
+        except OSError:
             subprocess.run(["rm", "-f", f], capture_output=True)
 
 

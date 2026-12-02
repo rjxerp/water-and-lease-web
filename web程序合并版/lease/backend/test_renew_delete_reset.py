@@ -18,16 +18,16 @@
 劫持 ConfigManager.get_database_path 指向副本库。正式库全程只读。
 """
 import os
-import shutil
 import sqlite3
 import sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BASE)
 sys.path.insert(0, BASE)
-from test_support import purge_test_dir, resolve_source_db  # noqa: E402
+from test_support import purge_test_dir, resolve_source_db, skip_exit  # noqa: E402
 
-REAL_DB = os.path.join(ROOT, "Data", "ZHMY_Contract_SQLite_2026.db")
+# 2026-12-02：删除僵尸变量 REAL_DB（旧硬编码库名，早已无引用）。
+# 正式库一律通过 resolve_source_db() 动态定位，禁止硬编码不存在的文件名。
 # 2026-11-20：临时目录改用系统临时目录（tempfile.mkdtemp），不再用仓库内的
 # _renew_reset_test/ —— 仓库内目录删除会走安全删除中间件，被占用时删不掉且被静默
 # 吞掉，残留的 .db 会让下一轮撞 UNIQUE 约束 → 随机红。
@@ -55,8 +55,7 @@ sys.path.insert(0, BASE)
 
 _src_path = resolve_source_db()
 if not _src_path:
-    print("  [SKIP] 正式库不可用（可能被清零/损坏），请先从 backup/ 恢复后再跑本套件")
-    sys.exit(0)
+    skip_exit("正式库不可用（可能被清零/损坏），请先从 backup/ 恢复后再跑本套件")
 _src = sqlite3.connect("file:%s?mode=ro" % _src_path.replace("\\", "/"), uri=True)
 _dst = sqlite3.connect(DB)
 with _dst:

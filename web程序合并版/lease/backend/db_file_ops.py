@@ -28,7 +28,7 @@ import shutil
 import os
 import time
 
-from logger_module import (log_debug, log_error, log_info, log_warning)
+from logger_module import (log_error, log_info, log_warning)
 
 
 class FileOpsMixin:

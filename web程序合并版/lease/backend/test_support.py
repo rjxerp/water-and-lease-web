@@ -18,16 +18,38 @@
       3. 所有读写都在 tempfile 建的副本上进行。
 
 用法：
-    from test_support import resolve_source_db, copy_to_temp, live_db_path
+    from test_support import resolve_source_db, copy_to_temp, skip_exit
     src = resolve_source_db()          # 返回可用源库路径；None 表示应跳过
     if not src:
-        sys.exit(0)
+        skip_exit("无可用源库")        # 用专用退出码，绝不能 sys.exit(0) 冒充通过
     tmp = copy_to_temp(src, "mycase.db")   # 拿到隔离副本
+
+退出码约定（2026-12-02 P1 防假绿改造，所有用例必须遵守）：
+    EXIT_PASS=0 真正通过 / EXIT_SKIP=5 未执行需跳过 / EXIT_FAIL=1 失败。
+    历史坑：源库缺失时用例 sys.exit(0)，run_tests.py 只按 returncode==0 判通过，
+    导致「SKIP 冒充 PASS」，这正是防假绿体系唯一的判定面缺口。
 """
 import os
+import sys
 import shutil
 import sqlite3
 import tempfile
+
+# ── 退出码三态（2026-12-02 P1 防假绿改造）────────────────────────────
+# run_tests.py 依此分三态统计。SKIP 用专用码 5，绝不与 PASS(0) 混用。
+EXIT_PASS = 0
+EXIT_FAIL = 1
+EXIT_SKIP = 5
+
+
+def skip_exit(reason):
+    """数据源/服务不可用时的统一跳过出口：打印可见标记并以专用码退出。
+
+    替代所有 `print("[SKIP]"...); sys.exit(0)` 的旧写法——旧写法会被
+    run_tests.py 的 `returncode == 0` 判为「通过」，制造假绿。
+    """
+    print("  [SKIP] %s" % reason)
+    sys.exit(EXIT_SKIP)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(BASE)
@@ -325,5 +347,6 @@ def assert_live_db_intact(before_size):
     return True
 
 
-__all__ = ["LIVE_DB", "live_db_path", "resolve_source_db", "copy_to_temp",
-           "close_pooled_connections", "assert_live_db_intact", "candidate_sources"]
+__all__ = ["LIVE_DB", "EXIT_PASS", "EXIT_FAIL", "EXIT_SKIP", "skip_exit",
+           "resolve_source_db", "copy_to_temp", "close_pooled_connections",
+           "assert_live_db_intact", "candidate_sources"]
