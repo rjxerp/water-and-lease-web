@@ -137,6 +137,19 @@ start.bat / run.py
 
 两子系统运行时**零相互调用**：water 的 Flask 进程与 lease 的 uvicorn 进程各自独立监听、独立读写各自的 SQLite 库、独立写各自的日志（`water/logs/`、`lease/logs/`），run.py 仅做进程级编排与状态汇总（`logs/run_YYYYMMDD.log`）。
 
+## 版本维护（2026-12-15）
+
+lease 是唯一同步源，库里的 `system_params.version` 一旦更新，water 会自动同步，**无需人工改版本号**：
+
+- 设置页保存软件信息 → `svc_notes.save_software_info()` 落库后立即触发联动；
+- 恢复库 / 切换库 / 新建库 / 服务启动 → `main.py` 对应入口同样触发；
+- `water/version.py` 导入时直接读 lease 库覆盖 `APP_VERSION`，即使文件尚未落盘也能立即显示新版本；
+- 联动实现在 `common/version_link.py`：**只读** lease 库、**只写** water 文件，写入前比对版本（幂等），water 绝不回写 lease，因此无循环同步。
+
+发布前核对：`python sync_version.py --check`（有漂移返回码 1）；
+`python _verify_delivery.py` 第 13 组会拦截版本漂移及联动入口缺失。
+`sync_version.py`（不带 `--check`）只在需要同步操作手册页眉/页脚与 `release/` 发布包副本时使用。
+
 ## 交付自检
 
 ### 1. 启动自检（日常使用）
